@@ -15,6 +15,7 @@ object Budgets {
     }
 
     fun region(egypt: Boolean) = if (egypt) "EG" else "SA"
+    fun totalKey(egypt: Boolean) = "${region(egypt)}|total|all"
     fun catKey(egypt: Boolean, cat: String) = "${region(egypt)}|cat|$cat"
     fun bankKey(egypt: Boolean, bank: String) = "${region(egypt)}|bank|$bank"
 
@@ -32,7 +33,7 @@ object Budgets {
         val (cats, banks) = spend(db, egypt)
         return db.budgets().mapNotNull { (k, limit) ->
             val p = k.split("|", limit = 3)
-            if (p.size < 3 || p[0] != region(egypt)) return@mapNotNull null
+            if (p.size < 3 || p[0] != region(egypt) || p[1] == "total") return@mapNotNull null
             Status(k, (if (p[1] == "cat") catIcon(p[2]) + " " else "🏦 ") + p[2], (if (p[1] == "cat") cats[p[2]] else banks[p[2]]) ?: 0.0, limit)
         }.sortedByDescending { it.ratio }
     }

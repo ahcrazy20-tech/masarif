@@ -23,6 +23,12 @@ object Widget {
         val total = sar.sumOf { if (it.type == "refund") -it.amount else it.amount }
         val rv = RemoteViews(ctx.packageName, R.layout.widget)
         rv.setTextViewText(R.id.w_total, String.format(Locale.US, "%,.0f", total) + " SAR")
+        val db = Db.get(ctx)
+        val sub = buildList {
+            Stats.forecast(total)?.let { add("توقع " + String.format(Locale.US, "%,.0f", it)) }
+            Stats.safeToday(db, false)?.let { add("النهارده " + String.format(Locale.US, "%,.0f", it)) }
+        }.joinToString(" • ")
+        rv.setTextViewText(R.id.w_sub, sub)
         rv.setOnClickPendingIntent(R.id.root, PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
         mgr.updateAppWidget(ids, rv)
     }

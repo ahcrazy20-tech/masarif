@@ -61,6 +61,8 @@ fun InsightsScreen() {
     var result by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf(false) }
+    var cmp by remember { mutableStateOf(emptyList<Triple<String, Double, Double>>()) }
+    var daily by remember { mutableStateOf(emptyMap<Int, Double>()) }
 
     LaunchedEffect(egypt) {
         withContext(Dispatchers.IO) {
@@ -75,6 +77,9 @@ fun InsightsScreen() {
             months = ms
             merchants = cur.filter { it.merchant.isNotBlank() }.groupBy { it.merchant }.mapValues { e -> e.value.sumOf { net(it) } }.toList().sortedByDescending { it.second }.take(6)
             banks = cur.groupBy { srcKey(it) }.mapValues { e -> e.value.sumOf { net(it) } }.toList().sortedByDescending { it.second }
+            val a = Stats.byCategory(db, egypt, 0); val b = Stats.byCategory(db, egypt, -1)
+            cmp = (a.keys + b.keys).distinct().map { Triple(it, a[it] ?: 0.0, b[it] ?: 0.0) }.sortedByDescending { it.second + it.third }.take(7)
+            daily = Stats.daily(db, egypt, 0)
             rec = Recurring.detect(db, egypt)
             bnpl = db.bnpl()
         }
@@ -85,6 +90,27 @@ fun InsightsScreen() {
         RegionChips(egypt) { egypt = it }
         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(16.dp)) { Text("مصاريف آخر ٦ شهور", fontWeight = FontWeight.SemiBold); Spacer(Modifier.height(8.dp)); Bars(months) }
+        }
+        if (cmp.isNotEmpty()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("مقارنة بالشهر اللي فات", fontWeight = FontWeight.SemiBold)
+                cmp.forEach { (c, now, prev) ->
+                    val up = now > prev
+                    Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(catIcon(c) + " " + c, Modifier.weight(1f))
+                        Text(money(prev) + " ← " + money(now) + " " + (if (prev == 0.0) "" else if (up) "▲" else "▼"), fontWeight = FontWeight.Bold,
+                            color = if (prev == 0.0) Color.Unspecified else if (up) Color(0xFFB3261E) else Color(0xFF1B9E6B))
+                    }
+                }
+            }
+        }
+        if (daily.isNotEmpty()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("🔥 خريطة الصرف اليومي", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                val first = java.util.Calendar.getInstance().apply { set(java.util.Calendar.DAY_OF_MONTH, 1) }.get(java.util.Calendar.DAY_OF_WEEK) % 7
+                Heatmap(daily, Stats.daysInMonth(), first)
+            }
         }
         if (merchants.isNotEmpty()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(16.dp)) {

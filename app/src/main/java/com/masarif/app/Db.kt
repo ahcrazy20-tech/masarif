@@ -5,7 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 4) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 5) {
     companion object {
         @Volatile private var inst: Db? = null
         fun get(ctx: Context) = inst ?: synchronized(this) { inst ?: Db(ctx.applicationContext).also { inst = it } }
@@ -25,13 +25,15 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
 
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("ALTER TABLE tx ADD COLUMN review INTEGER DEFAULT 0")
-        if (o < 4) createExtra(db)
+        if (o < 5) createExtra(db)
         if (o < 3) for (c in listOf("bank", "card", "method")) db.execSQL("ALTER TABLE tx ADD COLUMN $c TEXT DEFAULT ''")
     }
 
     private fun createExtra(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS merchant_block(merchant TEXT PRIMARY KEY)")
         db.execSQL("CREATE TABLE IF NOT EXISTS budget(k TEXT PRIMARY KEY, amount REAL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS bill(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, amount REAL, currency TEXT, every_days INTEGER, next_due INTEGER, bank TEXT, status TEXT, source TEXT, remind_days INTEGER DEFAULT 2, last_remind INTEGER DEFAULT 0)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS goal(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, target REAL, saved REAL, currency TEXT)")
         db.execSQL("CREATE TABLE IF NOT EXISTS bnpl(sms_id INTEGER PRIMARY KEY, date INTEGER, merchant TEXT, amount REAL, currency TEXT, note TEXT)")
     }
 

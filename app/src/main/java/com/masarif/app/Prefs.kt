@@ -22,6 +22,18 @@ class Prefs(ctx: Context) {
     var lock: Boolean
         get() = p.getBoolean("lock", false)
         set(v) = p.edit().putBoolean("lock", v).apply()
+    var theme: String
+        get() = p.getString("theme", "emerald") ?: "emerald"
+        set(v) = p.edit().putString("theme", v).apply()
+    var themeMode: String
+        get() = p.getString("theme_mode", "system") ?: "system"
+        set(v) = p.edit().putString("theme_mode", v).apply()
+    var quickAdd: Boolean
+        get() = p.getBoolean("quick_add", false)
+        set(v) = p.edit().putBoolean("quick_add", v).apply()
+    var weekly: Boolean
+        get() = p.getBoolean("weekly", true)
+        set(v) = p.edit().putBoolean("weekly", v).apply()
     var useAi: Boolean
         get() = p.getBoolean("use_ai", true)
         set(v) = p.edit().putBoolean("use_ai", v).apply()

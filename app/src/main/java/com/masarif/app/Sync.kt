@@ -1,0 +1,87 @@
+package com.masarif.app
+
+import android.content.Context
+import android.provider.Telephony
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import java.util.concurrent.TimeUnit
+
+object Sync {
+    private const val BATCH = 30
+
+    /** delaySec gives the system time to store a just-received SMS in the inbox. */
+    fun enqueue(ctx: Context, delaySec: Long = 0) {
+        WorkManager.getInstance(ctx).enqueueUniqueWork(
+            "sync", ExistingWorkPolicy.APPEND_OR_REPLACE,
+            OneTimeWorkRequestBuilder<SyncWorker>().setInitialDelay(delaySec, TimeUnit.SECONDS).build()
+        )
+    }
+
+    fun readInbox(ctx: Context, since: Long): List<Sms> {
+        val out = ArrayList<Sms>()
+        ctx.contentResolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            arrayOf(Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE),
+            "${Telephony.Sms.DATE} >= ?", arrayOf(since.toString()), "${Telephony.Sms.DATE} DESC"
+        )?.use { c ->
+            while (c.moveToNext()) out.add(Sms(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getLong(3)))
+        }
+        return out
+    }
+
+    /** Runs the whole pipeline; returns a short Arabic status line. */
+    fun run(ctx: Context): String {
+        val db = Db.get(ctx)
+        val prefs = Prefs(ctx)
+        val since = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(prefs.daysBack.toLong())
+        val seen = db.seenIds()
+        val fresh = readInbox(ctx, since).filter { it.id !in seen }
+
+        var byRules = 0; var skipped = 0
+        val forAi = ArrayList<Sms>()
+        for (raw in fresh) {
+            val sms = raw.copy(body = Rules.normalize(raw.body))
+            when {
+                Rules.isPersonalSender(sms.sender) || Rules.isOtp(sms.body) || !Rules.mentionsMoney(sms.body) -> {
+                    db.markSeen(sms.id, "ignored"); skipped++
+                }
+                else -> {
+                    val p = Rules.parse(sms.body)
+                    if (p != null) { db.save(sms, p, "rule"); byRules++ } else forAi.add(sms)
+                }
+            }
+        }
+
+        var byAi = 0
+        var err: String? = null
+        if (forAi.isNotEmpty()) {
+            if (!prefs.useAi || prefs.apiKey.isBlank()) {
+                err = "${forAi.size} رسالة محتاجة AI (حط الـ API key في الإعدادات)"
+            } else {
+                for (chunk in forAi.chunked(BATCH)) {
+                    try {
+                        val res = Ai.parse(prefs.apiKey, chunk)
+                        chunk.forEachIndexed { i, sms ->
+                            res[i]?.let { db.save(sms, it, "ai"); byAi++ }
+                        }
+                    } catch (e: Exception) {
+                        err = e.message ?: e.toString(); break
+                    }
+                }
+            }
+        }
+        val status = "جديد: ${fresh.size} • بالقواعد: $byRules • بالـ AI: $byAi • متجاهَل: $skipped" + (err?.let { "\n⚠️ $it" } ?: "")
+        prefs.lastStatus = status
+        return status
+    }
+}
+
+class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        Sync.run(applicationContext)
+        return Result.success()
+    }
+}

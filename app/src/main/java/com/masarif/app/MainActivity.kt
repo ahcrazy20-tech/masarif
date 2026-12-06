@@ -1,0 +1,276 @@
+package com.masarif.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF0B6E4F))) { App() }
+            }
+        }
+    }
+}
+
+private fun monthRange(offset: Int): Pair<Long, Long> {
+    val c = Calendar.getInstance()
+    c.set(Calendar.DAY_OF_MONTH, 1); c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0)
+    c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0)
+    c.add(Calendar.MONTH, offset)
+    val from = c.timeInMillis
+    c.add(Calendar.MONTH, 1)
+    return from to c.timeInMillis
+}
+
+private fun fmt(v: Double) = String.format(Locale.US, "%,.2f", v).removeSuffix(".00")
+
+@Composable
+fun App() {
+    val ctx = LocalContext.current
+    val activity = ctx as MainActivity
+    val db = remember { Db.get(ctx) }
+    val prefs = remember { Prefs(ctx) }
+
+    var tab by remember { mutableIntStateOf(0) }
+    var monthOffset by remember { mutableIntStateOf(0) }
+    var txs by remember { mutableStateOf(emptyList<Tx>()) }
+    var status by remember { mutableStateOf(prefs.lastStatus) }
+    var refreshKey by remember { mutableIntStateOf(0) }
+    var hasPerm by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED)
+    }
+
+    // Reload whenever the background sync finishes.
+    val work by WorkManager.getInstance(ctx).getWorkInfosForUniqueWorkFlow("sync").collectAsState(initial = emptyList())
+    val syncing = work.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+    LaunchedEffect(syncing) { if (!syncing) { status = prefs.lastStatus; refreshKey++ } }
+
+    LaunchedEffect(monthOffset, refreshKey) {
+        val (f, t) = monthRange(monthOffset)
+        txs = withContext(Dispatchers.IO) { db.txBetween(f, t) }
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        hasPerm = r[Manifest.permission.READ_SMS] == true
+        if (hasPerm) Sync.enqueue(ctx)
+    }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("💰") }, label = { Text("مصاريفي") })
+                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("⚙️") }, label = { Text("الإعدادات") })
+            }
+        }
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            if (!hasPerm) {
+                Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("التطبيق محتاج إذن قراءة الرسايل علشان يلاقي رسايل البنك والمحافظ.", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text("الرسايل بتفضل على موبايلك. أكواد التحقق والرسايل الشخصية مش بتتبعت لأي حد.", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = {
+                        permLauncher.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS))
+                    }) { Text("اسمح بقراءة الرسايل") }
+                }
+            } else if (tab == 0) {
+                HomeScreen(txs, monthOffset, { monthOffset = it }, syncing, status, onSync = { Sync.enqueue(ctx) }) { tx, action ->
+                    activity.lifecycleScope.launch(Dispatchers.IO) {
+                        when (action) {
+                            is TxAction.Category -> db.setCategory(tx, action.cat)
+                            TxAction.Delete -> db.delete(tx)
+                        }
+                        withContext(Dispatchers.Main) { refreshKey++ }
+                    }
+                }
+            } else {
+                SettingsScreen(prefs, syncing, onSync = { Sync.enqueue(ctx) })
+            }
+        }
+    }
+}
+
+sealed class TxAction {
+    data class Category(val cat: String) : TxAction()
+    data object Delete : TxAction()
+}
+
+@Composable
+fun HomeScreen(
+    txs: List<Tx>, monthOffset: Int, setMonth: (Int) -> Unit, syncing: Boolean, status: String,
+    onSync: () -> Unit, onAction: (Tx, TxAction) -> Unit,
+) {
+    var selected by remember { mutableStateOf<Tx?>(null) }
+    val expenses = txs.filter { it.type == "expense" }
+    val monthName = remember(monthOffset) {
+        SimpleDateFormat("MMMM yyyy", Locale("ar")).format(monthRange(monthOffset).first)
+    }
+
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = { setMonth(monthOffset - 1) }) { Text("‹ السابق") }
+                Text(monthName, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                TextButton(onClick = { setMonth(monthOffset + 1) }, enabled = monthOffset < 0) { Text("التالي ›") }
+            }
+        }
+        item {
+            Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("إجمالي المصاريف", style = MaterialTheme.typography.labelLarge)
+                    val byCur = expenses.groupBy { it.currency }.mapValues { e -> e.value.sumOf { it.amount } }
+                    if (byCur.isEmpty()) Text("0", style = MaterialTheme.typography.headlineMedium)
+                    byCur.forEach { (cur, sum) ->
+                        Text("${fmt(sum)} $cur", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    }
+                    val income = txs.filter { it.type == "income" }.groupBy { it.currency }.mapValues { e -> e.value.sumOf { it.amount } }
+                    income.forEach { (cur, sum) -> Text("دخل: ${fmt(sum)} $cur", color = Color(0xFF0B6E4F)) }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = onSync, enabled = !syncing) { Text(if (syncing) "بيقرا..." else "حدّث من الرسايل") }
+                        if (syncing) { Spacer(Modifier.width(8.dp)); CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+                    }
+                    if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+        // Category breakdown (main currency only, the one with the most spending).
+        val mainCur = expenses.groupBy { it.currency }.maxByOrNull { e -> e.value.sumOf { it.amount } }?.key
+        if (mainCur != null) {
+            val cats = expenses.filter { it.currency == mainCur }.groupBy { it.category }
+                .mapValues { e -> e.value.sumOf { it.amount } }.toList().sortedByDescending { it.second }
+            val max = cats.first().second
+            item { Text("حسب الفئة ($mainCur)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 8.dp)) }
+            items(cats) { (cat, sum) ->
+                Column(Modifier.padding(vertical = 4.dp)) {
+                    Row { Text(cat, Modifier.weight(1f)); Text(fmt(sum)) }
+                    Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFFE6EFEA))) {
+                        Box(Modifier.fillMaxWidth((sum / max).toFloat()).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+                    }
+                }
+            }
+        }
+        item { Text("العمليات", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)) }
+        if (txs.isEmpty()) item { Text("مفيش عمليات في الشهر ده لسه.") }
+        items(txs, key = { it.id }) { tx -> TxRow(tx) { selected = tx } }
+    }
+
+    selected?.let { tx -> TxDialog(tx, onDismiss = { selected = null }) { a -> onAction(tx, a); selected = null } }
+}
+
+private val dateFmt = SimpleDateFormat("d MMM، h:mm a", Locale("ar"))
+
+@Composable
+fun TxRow(tx: Tx, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(tx.merchant.ifBlank { "غير معروف" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${tx.category} • ${dateFmt.format(tx.date)}" + if (tx.source == "ai") " • AI" else "",
+                style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+        }
+        val inc = tx.type == "income"
+        Text((if (inc) "+" else "-") + fmt(tx.amount) + " " + tx.currency,
+            color = if (inc) Color(0xFF0B6E4F) else Color(0xFFB3261E), fontWeight = FontWeight.Bold)
+    }
+    HorizontalDivider()
+}
+
+@Composable
+fun TxDialog(tx: Tx, onDismiss: () -> Unit, onAction: (TxAction) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tx.merchant.ifBlank { "عملية" }) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(tx.body, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                Spacer(Modifier.height(12.dp))
+                Text("غيّر الفئة (هتتطبق على كل عمليات التاجر ده):", style = MaterialTheme.typography.labelLarge)
+                CATEGORIES.forEach { c ->
+                    Row(Modifier.fillMaxWidth().clickable { onAction(TxAction.Category(c)) }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = c == tx.category, onClick = { onAction(TxAction.Category(c)) })
+                        Text(c)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("تمام") } },
+        dismissButton = { TextButton(onClick = { onAction(TxAction.Delete) }) { Text("امسح العملية", color = Color(0xFFB3261E)) } },
+    )
+}
+
+@Composable
+fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
+    var key by remember { mutableStateOf(prefs.apiKey) }
+    var useAi by remember { mutableStateOf(prefs.useAi) }
+    var days by remember { mutableStateOf(prefs.daysBack.toString()) }
+    var saved by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("الإعدادات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+            value = key, onValueChange = { key = it; saved = false }, label = { Text("Claude API key") },
+            singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+        )
+        Text("المفتاح متخزن على موبايلك بس. من console.anthropic.com", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("استخدم الـ AI للرسايل الصعبة")
+                Text("بيتبعتله بس الرسايل اللي القواعد مفهمتهاش، مجمعة في طلب واحد، بموديل ${Ai.MODEL}.",
+                    style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+            }
+            Switch(checked = useAi, onCheckedChange = { useAi = it; saved = false })
+        }
+        OutlinedTextField(
+            value = days, onValueChange = { days = it.filter(Char::isDigit).take(3); saved = false },
+            label = { Text("اقرا رسايل آخر كام يوم") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth()
+        )
+        Button(onClick = {
+            prefs.apiKey = key; prefs.useAi = useAi; prefs.daysBack = days.toIntOrNull()?.coerceIn(1, 365) ?: 60
+            saved = true; onSync()
+        }, enabled = !syncing) { Text(if (saved) "اتحفظ ✓" else "احفظ واقرا الرسايل") }
+    }
+}

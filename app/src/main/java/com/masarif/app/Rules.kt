@@ -10,8 +10,12 @@ object Rules {
 
     private const val CUR = "EGP|LE|L\\.E|جنيه|جنية|جم|ج\\.م|SAR|SR|ريال|ر\\.س|USD|US\\$|\\$|AED|درهم|KWD|EUR|€"
     private const val NUM = "\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?"
-    private val amountCurFirst = Regex("($CUR)\\s*[:.]?\\s*($NUM)", RegexOption.IGNORE_CASE)
-    private val amountNumFirst = Regex("($NUM)\\s*($CUR)", RegexOption.IGNORE_CASE)
+    private const val LB = "(?<![A-Za-z\\u0600-\\u06FF])"
+    private const val RB = "(?![A-Za-z\\u0600-\\u06FF])"
+    private val amountCurFirst = Regex("$LB($CUR)$RB\\s*[:.]?\\s*($NUM)", RegexOption.IGNORE_CASE)
+    private val amountNumFirst = Regex("($NUM)\\s*($CUR)$RB", RegexOption.IGNORE_CASE)
+    // "credit card" / "debit card" / "بطاقة ائتمان" say nothing about direction
+    private val cardPhrase = Regex("\\b(debit|credit|mada|visa|master)\\s*card\\b|بطاقة\\s*(ال)?(ائتمان\\w*|مدى)|مدى", RegexOption.IGNORE_CASE)
 
     private val expenseWords = Regex(
         "(خصم|مخصوم|شراء|مشتريات|سحب|دفع|مدفوع|سداد|purchase|debited|\\bdebit\\b|spent|withdraw|payment|\\bpaid\\b|\\bpos\\b|تحويل صادر|تم تحويل)",
@@ -53,8 +57,9 @@ object Rules {
     /** Returns a result only when sure; null means "ask the AI". */
     fun parse(body: String): Parsed? {
         if (failedWords.containsMatchIn(body)) return Parsed("ignore")
-        val exp = expenseWords.containsMatchIn(body)
-        val inc = incomeWords.containsMatchIn(body)
+        val dir = cardPhrase.replace(body, " ")
+        val exp = expenseWords.containsMatchIn(dir)
+        val inc = incomeWords.containsMatchIn(dir)
         if (exp == inc) return null
 
         val m1 = amountNumFirst.find(body)

@@ -245,6 +245,8 @@ fun TxDialog(tx: Tx, onDismiss: () -> Unit, onAction: (TxAction) -> Unit) {
 fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
     var provider by remember { mutableStateOf(prefs.provider) }
     var geminiKey by remember { mutableStateOf(prefs.geminiKey) }
+    var geminiModel by remember { mutableStateOf(prefs.geminiModel) }
+    val ctx = LocalContext.current
     var key by remember { mutableStateOf(prefs.apiKey) }
     var useAi by remember { mutableStateOf(prefs.useAi) }
     var days by remember { mutableStateOf(prefs.daysBack.toString()) }
@@ -262,6 +264,10 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
                 value = geminiKey, onValueChange = { geminiKey = it; saved = false }, label = { Text("Gemini API key") },
                 singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
             )
+            OutlinedTextField(
+                value = geminiModel, onValueChange = { geminiModel = it; saved = false }, label = { Text("موديل Gemini") },
+                singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
             Text("من aistudio.google.com/apikey", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         } else {
             OutlinedTextField(
@@ -274,7 +280,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("استخدم الـ AI للرسايل الصعبة")
-                Text("بيتبعتله بس الرسايل اللي القواعد مفهمتهاش، مجمعة في طلب واحد، بموديل ${Ai.modelName(provider)}.",
+                Text("بيتبعتله بس الرسايل اللي القواعد مفهمتهاش، مجمعة في طلب واحد، بموديل ${Ai.modelName(provider, geminiModel)}.",
                     style = MaterialTheme.typography.bodySmall, color = Color.Gray)
             }
             Switch(checked = useAi, onCheckedChange = { useAi = it; saved = false })
@@ -285,8 +291,11 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth()
         )
         Button(onClick = {
-            prefs.provider = provider; prefs.geminiKey = geminiKey; prefs.apiKey = key; prefs.useAi = useAi; prefs.daysBack = days.toIntOrNull()?.coerceIn(1, 365) ?: 60
+            prefs.provider = provider; prefs.geminiKey = geminiKey; prefs.geminiModel = geminiModel; prefs.apiKey = key; prefs.useAi = useAi; prefs.daysBack = days.toIntOrNull()?.coerceIn(1, 365) ?: 60
             saved = true; onSync()
         }, enabled = !syncing) { Text(if (saved) "اتحفظ ✓" else "احفظ واقرا الرسايل") }
+        OutlinedButton(onClick = {
+            Db.get(ctx).resetParsed(); onSync()
+        }, enabled = !syncing) { Text("امسح وأعد قراءة كل الرسايل من الأول") }
     }
 }

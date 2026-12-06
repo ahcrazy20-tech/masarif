@@ -70,6 +70,11 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         db.execSQL("UPDATE tx SET category=? WHERE id=?", arrayOf(cat, tx.id))
     }
 
+    /** Forget what was read so everything is parsed again. Merchant->category choices are kept. */
+    fun resetParsed() {
+        writableDatabase.execSQL("DELETE FROM tx"); writableDatabase.execSQL("DELETE FROM seen")
+    }
+
     fun delete(tx: Tx) = writableDatabase.execSQL("DELETE FROM tx WHERE id=?", arrayOf(tx.id))
 
     fun txBetween(from: Long, to: Long): List<Tx> = readableDatabase.rawQuery(

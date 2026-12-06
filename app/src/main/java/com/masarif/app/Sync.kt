@@ -63,7 +63,7 @@ object Sync {
             } else {
                 for (chunk in forAi.chunked(BATCH)) {
                     try {
-                        val res = Ai.parse(prefs.provider, prefs.activeKey, chunk)
+                        val res = Ai.parse(prefs.provider, prefs.activeKey, chunk, prefs.geminiModel)
                         chunk.forEachIndexed { i, sms ->
                             res[i]?.let { db.save(sms, it, "ai"); byAi++ }
                         }

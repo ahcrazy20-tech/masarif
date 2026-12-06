@@ -11,8 +11,10 @@ import java.net.URL
  */
 object Ai {
     const val CLAUDE_MODEL = "claude-haiku-5-5"
-    const val GEMINI_MODEL = "gemini-2.5-flash-lite"
-    fun modelName(provider: String) = if (provider == "gemini") GEMINI_MODEL else CLAUDE_MODEL
+    const val GEMINI_MODEL = "gemini-3.5-flash-lite"
+    /** Google alias that always points at the current Flash-Lite; used if the named model 404s. */
+    private const val GEMINI_FALLBACK = "gemini-flash-lite-latest"
+    fun modelName(provider: String, gemini: String = GEMINI_MODEL) = if (provider == "gemini") gemini else CLAUDE_MODEL
 
     private val SYSTEM = """You read bank, card and wallet SMS (Arabic or English). For each numbered message return:
 type: "expense" (money left the account: purchase, payment, bill, withdrawal, outgoing transfer, fee), "income" (money came in), or "ignore" (OTP/code, ad, balance only, declined, failed, pending).
@@ -41,11 +43,11 @@ Return one item per message, using its number as i."""
     class AiError(msg: String) : Exception(msg)
 
     /** Returns parsed result per index in [batch]. */
-    fun parse(provider: String, apiKey: String, batch: List<Sms>): Map<Int, Parsed> {
+    fun parse(provider: String, apiKey: String, batch: List<Sms>, geminiModel: String = GEMINI_MODEL): Map<Int, Parsed> {
         val text = buildString {
             batch.forEachIndexed { i, s -> append(i).append(". [").append(s.sender).append("] ").append(s.body.take(400).replace('\n', ' ')).append('\n') }
         }
-        return if (provider == "gemini") parseGemini(apiKey, text, batch.size) else parseClaude(apiKey, text, batch.size)
+        return if (provider == "gemini") parseGemini(apiKey, text, batch.size, geminiModel) else parseClaude(apiKey, text, batch.size)
     }
 
     private fun toParsed(items: JSONArray, n: Int): Map<Int, Parsed> {
@@ -96,7 +98,7 @@ Return one item per message, using its number as i."""
             .put("required", JSONArray(listOf("items")))
     }
 
-    private fun parseGemini(apiKey: String, text: String, n: Int): Map<Int, Parsed> {
+    private fun parseGemini(apiKey: String, text: String, n: Int, model: String): Map<Int, Parsed> {
         val req = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", text)))))
@@ -104,8 +106,11 @@ Return one item per message, using its number as i."""
                 .put("temperature", 0)
                 .put("responseMimeType", "application/json")
                 .put("responseSchema", geminiSchema()))
-        val resp = post("https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent",
+        fun call(m: String) = post("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent",
             mapOf("x-goog-api-key" to apiKey), req, "Gemini")
+        val resp = try { call(model) } catch (e: AiError) {
+            if (e.message?.contains("(404)") == true && model != GEMINI_FALLBACK) call(GEMINI_FALLBACK) else throw e
+        }
         val out = resp.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
             ?.optJSONObject(0)?.optString("text") ?: throw AiError("رد فاضي من Gemini")
         return toParsed(JSONObject(out).getJSONArray("items"), n)

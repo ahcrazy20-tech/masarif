@@ -187,7 +187,7 @@ fun ReceiptSheet(tx: Tx, onDismiss: () -> Unit, onAction: (TxAction) -> Unit) {
                 color = if (tx.type == "expense") MaterialTheme.colorScheme.onSurface else Color(0xFF1B9E6B))
             if (tx.type == "refund") Text("مرتجع", color = Color(0xFF1B9E6B))
             Spacer(Modifier.height(14.dp)); DashedDivider(); Spacer(Modifier.height(10.dp))
-            fun row(k: String, v: String) { if (v.isNotBlank()) Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) { Text(k, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant); Text(v, fontWeight = FontWeight.SemiBold) } }
+            @Composable fun row(k: String, v: String) { if (v.isNotBlank()) Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) { Text(k, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant); Text(v, fontWeight = FontWeight.SemiBold) } }
             row("التاريخ", fullFmt.format(tx.date))
             row("الفئة", catIcon(tx.category) + " " + tx.category)
             row("البنك", tx.bank)

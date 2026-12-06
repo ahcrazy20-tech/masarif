@@ -15,7 +15,19 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew compileReleaseKotlin --no-daemon
+      - name: Restore signing key from secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Add repo secrets KEYSTORE_B64 and KEYSTORE_PASSWORD (Settings > Secrets and variables > Actions)"; exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > app/release.p12
       - run: ./gradlew assembleRelease --no-daemon
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       - run: cp app/build/outputs/apk/release/app-release.apk masarif.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -26,4 +38,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest masarif.apk --title "مصاريفي - آخر نسخة (build ${{ github.run_number }})" --notes "نزّل masarif.apk على الموبايل وسطّبه." --target ${{ github.sha }}
+          gh release create latest masarif.apk --title "مصاريفي - آخر نسخة (build ${{ github.run_number }})" --notes "build=${{ github.run_number }}" --target ${{ github.sha }}

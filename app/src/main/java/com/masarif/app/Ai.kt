@@ -40,7 +40,7 @@ Return one item per message, using its number as i."""
             .put("additionalProperties", false)
     }
 
-    class AiError(msg: String) : Exception(msg)
+    class AiError(msg: String, val code: Int = 0) : Exception(msg)
 
     /** Returns parsed result per index in [batch]. */
     fun parse(provider: String, apiKey: String, batch: List<Sms>, geminiModel: String = GEMINI_MODEL): Map<Int, Parsed> {
@@ -79,7 +79,7 @@ Return one item per message, using its number as i."""
             val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
             if (code !in 200..299) {
                 val msg = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault(text.take(200))
-                throw AiError("خطأ من $who ($code): $msg")
+                throw AiError("خطأ من $who ($code): $msg", code)
             }
             return JSONObject(text)
         } finally { conn.disconnect() }
@@ -108,9 +108,19 @@ Return one item per message, using its number as i."""
                 .put("responseSchema", geminiSchema()))
         fun call(m: String) = post("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent",
             mapOf("x-goog-api-key" to apiKey), req, "Gemini")
-        val resp = try { call(model) } catch (e: AiError) {
-            if (e.message?.contains("(404)") == true && model != GEMINI_FALLBACK) call(GEMINI_FALLBACK) else throw e
+        // Overloaded (503/429/500): retry with backoff, then try the next model. A missing model (404) moves on at once.
+        var last: AiError? = null
+        var resp: JSONObject? = null
+        loop@ for (m in listOf(model, GEMINI_FALLBACK, "gemini-3.5-flash").distinct()) {
+            for (wait in longArrayOf(0, 3_000, 8_000)) {
+                if (wait > 0) Thread.sleep(wait)
+                try { resp = call(m); break@loop } catch (e: AiError) {
+                    last = e
+                    if (e.code != 503 && e.code != 429 && e.code != 500) { if (e.code == 404) continue@loop else throw e }
+                }
+            }
         }
+        if (resp == null) throw last ?: AiError("Gemini مش متاح دلوقتي")
         val out = resp.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
             ?.optJSONObject(0)?.optString("text") ?: throw AiError("رد فاضي من Gemini")
         return toParsed(JSONObject(out).getJSONArray("items"), n)

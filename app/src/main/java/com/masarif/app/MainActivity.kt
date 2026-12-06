@@ -294,6 +294,21 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             prefs.provider = provider; prefs.geminiKey = geminiKey; prefs.geminiModel = geminiModel; prefs.apiKey = key; prefs.useAi = useAi; prefs.daysBack = days.toIntOrNull()?.coerceIn(1, 365) ?: 60
             saved = true; onSync()
         }, enabled = !syncing) { Text(if (saved) "اتحفظ ✓" else "احفظ واقرا الرسايل") }
+        var upd by remember { mutableStateOf("النسخة الحالية: ${Updater.currentBuild(ctx)}") }
+        var busy by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        OutlinedButton(onClick = {
+            busy = true; upd = "بدوّر على تحديث..."
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val info = Updater.check(ctx)
+                    if (info == null) upd = "إنت على آخر نسخة (${Updater.currentBuild(ctx)})"
+                    else { upd = "بنزّل النسخة ${info.build}..."; Updater.downloadAndInstall(ctx, info); upd = "اضغط تثبيت" }
+                } catch (e: Exception) { upd = "فشل: ${e.message}" }
+                busy = false
+            }
+        }, enabled = !busy) { Text("دوّر على تحديث وسطّبه") }
+        Text(upd, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         OutlinedButton(onClick = {
             Db.get(ctx).resetParsed(); onSync()
         }, enabled = !syncing) { Text("امسح وأعد قراءة كل الرسايل من الأول") }

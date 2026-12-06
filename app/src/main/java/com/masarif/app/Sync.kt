@@ -56,6 +56,7 @@ object Sync {
     fun run(ctx: Context): String {
         val db = Db.get(ctx)
         val prefs = Prefs(ctx)
+        ctx.getSharedPreferences("masarif_mig", 0).let { m -> if (!m.getBoolean("internal1", false)) { db.reclassifyInternal(); m.edit().putBoolean("internal1", true).apply() } }
         val since = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(prefs.daysBack.toLong())
         val seen = db.seenIds()
         val fresh = readInbox(ctx, since).filter { it.id !in seen }

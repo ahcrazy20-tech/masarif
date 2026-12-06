@@ -63,4 +63,13 @@ class RulesTest {
         assertTrue(Rules.ownWalletRx.containsMatchIn("تحويل الى محفظة برق"))
         assertFalse(Rules.ownWalletRx.containsMatchIn("Purchase at Noon"))
     }
+    @Test fun barqTopUp_isInternal() {
+        assertTrue(Rules.isInternalMove("إضافة اموال لمحفظة برق\nالمبلغ: SAR 1700.0\nالبطاقة: **6485"))
+        assertTrue(Rules.isInternalMove("Add money to wallet SAR 200"))
+    }
+    @Test fun creditCardCredited_isInternal() {
+        assertTrue(Rules.isInternalMove("Credit Card: Credited\nCard : XX8687;Credit Card Visa\nAmount: SAR 6,440.00\nBalance: SAR 15,214.71"))
+        assertFalse(Rules.isInternalMove("Purchase at Noon SAR 100 using card XX8687"))
+        assertFalse(Rules.isInternalMove("Salary credited SAR 9000 to account"))
+    }
 }

@@ -44,6 +44,10 @@ object Rules {
     private val transferWords = Regex("(تحويل|حوالة|transfer|top.?up|إضافة رصيد|اضافة رصيد|شحن|instapay|انستاباي)", RegexOption.IGNORE_CASE)
     private val salaryWords = Regex("(راتب|رواتب|salary|payroll)", RegexOption.IGNORE_CASE)
     val ownWalletRx = Regex("(barq|برق|stc\\s*pay|stcpay|اس تي سي باي|إس تي سي باي)", RegexOption.IGNORE_CASE)
+    // Money moving between the user's own accounts: wallet top-ups, credit-card bill payments.
+    private val topUpRx = Regex("(إضافة|اضافة|شحن)\\s*(أموال|اموال|رصيد|مبلغ)?[^\\n]{0,15}(محفظ|wallet)|(add(ed)?|top.?up|load(ed)?)\\s*(money|funds|balance)?[^\\n]{0,20}wallet|wallet\\s*(top.?up|recharge|load)", RegexOption.IGNORE_CASE)
+    private val cardCreditRx = Regex("credit\\s*card\\s*[:\\-]?\\s*(credited|payment)|card\\s*payment\\s*(received|credited)|(سداد|تسديد)\\s*(ال)?(بطاقة|بطاقه|فيزا|ائتمان)|payment\\s*(received\\s*)?(thank|for your (credit )?card)|(الدفع|دفعة)\\s*(على|إلى|الى)\\s*(ال)?بطاقة\\s*(الائتمان|الائتمانية)", RegexOption.IGNORE_CASE)
+    fun isInternalMove(body: String) = topUpRx.containsMatchIn(body) || cardCreditRx.containsMatchIn(body)
     fun isTransferLike(body: String) = transferWords.containsMatchIn(body)
 
     fun incomeCategory(body: String): String = when {

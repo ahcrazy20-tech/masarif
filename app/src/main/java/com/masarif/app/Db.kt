@@ -54,7 +54,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         db.beginTransaction()
         try {
             var type = p.type
-            if ((type == "expense" || type == "income") && Rules.isTransferLike(sms.body) && isOwnAccount(sms, p, type)) type = "transfer"
+            if ((type == "expense" || type == "income") && ((Rules.isTransferLike(sms.body) && isOwnAccount(sms, p, type)) || Rules.isInternalMove(sms.body))) type = "transfer"
             if (type == "expense" || type == "income" || type == "refund" || type == "transfer") {
                 if (isBlocked(p.merchant)) { markSeen(sms.id, "blocked"); db.setTransactionSuccessful(); return }
                 if (isDuplicate(db, sms, p.copy(type = type))) { markSeen(sms.id, "dup"); db.setTransactionSuccessful(); return }
@@ -97,13 +97,23 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
             if (type != "expense" && type != "income") return
             val other = if (type == "expense") "income" else "expense"
             val body = c.getString(6) ?: ""
-            db.rawQuery("SELECT id,body FROM tx WHERE id<>? AND type=? AND currency=? AND abs(amount-?)<0.005 AND abs(date-?)<=1800000 AND bank<>? LIMIT 1",
+            db.rawQuery("SELECT id,body FROM tx WHERE id<>? AND type=? AND currency=? AND abs(amount-?)<0.005 AND abs(date-?)<=172800000 AND bank<>? LIMIT 1",
                 arrayOf(id.toString(), other, c.getString(3), c.getDouble(2).toString(), c.getLong(4).toString(), c.getString(5) ?: "")).use { m ->
-                if (m.moveToFirst() && (Rules.isTransferLike(body) || Rules.isTransferLike(m.getString(1) ?: ""))) {
+                if (m.moveToFirst() && (Rules.isTransferLike(body) || Rules.isInternalMove(body) || Rules.ownWalletRx.containsMatchIn(body) || Rules.isTransferLike(m.getString(1) ?: "") || Rules.isInternalMove(m.getString(1) ?: "") || Rules.ownWalletRx.containsMatchIn(m.getString(1) ?: ""))) {
                     db.execSQL("UPDATE tx SET type='transfer' WHERE id IN (?,?)", arrayOf(id, m.getLong(0)))
                 }
             }
         }
+    }
+
+    /** One-time cleanup of old rows that are really own-account moves (wallet top-ups, card bill payments). */
+    fun reclassifyInternal(): Int {
+        var n = 0
+        readableDatabase.rawQuery("SELECT id,body FROM tx WHERE type IN ('expense','income') AND source<>'manual'", null).use { c ->
+            val ids = buildList { while (c.moveToNext()) if (Rules.isInternalMove(c.getString(1) ?: "")) add(c.getLong(0)) }
+            ids.forEach { writableDatabase.execSQL("UPDATE tx SET type='transfer' WHERE id=?", arrayOf(it)); n++ }
+        }
+        return n
     }
 
     fun setType(tx: Tx, type: String, category: String? = null) =

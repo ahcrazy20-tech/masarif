@@ -287,7 +287,7 @@ fun EditDialog(tx: Tx, onDismiss: () -> Unit, onSave: (String, Double) -> Unit, 
                 HorizontalDivider()
                 Text("قسّم جزء لفئة تانية:", style = MaterialTheme.typography.labelLarge)
                 OutlinedTextField(splitAmt, { splitAmt = it }, label = { Text("مبلغ الجزء التاني") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                CategoryPicker(splitCat) { splitCat = it }
+                CategoryPicker(splitCat, { splitCat = it })
             }
         },
         confirmButton = {

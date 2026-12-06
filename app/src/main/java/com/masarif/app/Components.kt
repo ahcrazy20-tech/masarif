@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -166,7 +167,7 @@ fun LineChart(cur: List<Float>, prev: List<Float>, modifier: Modifier = Modifier
             return p
         }
         if (prev.size > 1) drawPath(line(prev), ghost, style = Stroke(width = 3f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 10f))))
-        if (cur.size > 1) androidx.compose.ui.graphics.drawscope.clipRect(right = size.width * prog.value) {
+        if (cur.size > 1) clipRect(right = size.width * prog.value) {
             val l = line(cur)
             val fill = androidx.compose.ui.graphics.Path().apply { addPath(l); lineTo(size.width * (cur.size - 1).toFloat() / (cur.size - 1), size.height); lineTo(0f, size.height); close() }
             drawPath(fill, Brush.verticalGradient(listOf(main.copy(alpha = 0.35f), Color.Transparent)))

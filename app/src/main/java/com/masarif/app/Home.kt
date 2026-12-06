@@ -44,7 +44,7 @@ private fun cumulative(txs: List<Tx>, from: Long, to: Long): List<Float> {
     txs.filter { Stats.isSpend(it) }.forEach { t -> val i = ((t.date - from) / day).toInt(); if (i in 0 until n) per[i] += Stats.net(t).toFloat() }
     var run = 0f
     val nowIdx = ((System.currentTimeMillis() - from) / day).toInt()
-    return per.mapIndexedNotNull { i, v -> run += v; if (i <= nowIdx) run else null }
+    return per.toList().mapIndexedNotNull { i, v -> run += v; if (i <= nowIdx) run else null }
 }
 
 @Composable

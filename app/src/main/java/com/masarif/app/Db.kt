@@ -74,8 +74,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
 
     /** Same type/amount/currency within 10 minutes and the same (or an unknown) merchant = the same purchase reported twice. */
     private fun isDuplicate(db: SQLiteDatabase, sms: Sms, p: Parsed): Boolean = db.rawQuery(
-        "SELECT 1 FROM tx WHERE type=? AND currency=? AND abs(amount-?)<0.005 AND abs(date-?)<=600000 AND (lower(merchant)=? OR merchant='' OR ?='') LIMIT 1",
-        arrayOf(p.type, p.currency, p.amount.toString(), sms.date.toString(), p.merchant.lowercase(), p.merchant)
+        "SELECT 1 FROM tx WHERE type=? AND currency=? AND abs(amount-?)<0.005 AND abs(date-?)<=600000 AND (lower(merchant)=? OR merchant='' OR ?='' OR (?<>'' AND card=?)) LIMIT 1",
+        arrayOf(p.type, p.currency, p.amount.toString(), sms.date.toString(), p.merchant.lowercase(), p.merchant, p.card, p.card)
     ).use { it.moveToFirst() }
 
     fun aliases(): List<String> = readableDatabase.rawQuery("SELECT name FROM alias ORDER BY name", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }

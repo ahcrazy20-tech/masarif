@@ -332,6 +332,9 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
                 upd = try { "اترجّع ${Export.restore(ctx, uri)} عملية" } catch (e: Exception) { "فشل الاسترجاع: ${e.message}" }
             }
         }
+        var showAudit by remember { mutableStateOf(false) }
+        if (showAudit) AuditDialog { showAudit = false }
+        Button(onClick = { showAudit = true }, Modifier.fillMaxWidth()) { Text("🔎 مراجعة الحسابات (إيه محسوب وإيه مستبعد)") }
         OutlinedButton(onClick = { scope.launch(Dispatchers.IO) { Export.csv(ctx, Db.get(ctx).all()) } }) { Text("📤 صدّر Excel/CSV") }
         OutlinedButton(onClick = { scope.launch(Dispatchers.IO) { val d = Db.get(ctx); Export.backup(ctx, d.all(), d.budgets()) } }) { Text("💾 نسخة احتياطية") }
         OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("♻️ استرجع نسخة احتياطية") }

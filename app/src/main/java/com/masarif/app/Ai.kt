@@ -41,6 +41,32 @@ Return one item per message, using its number as i."""
             .put("additionalProperties", false)
     }
 
+    private const val ANALYSIS_PROMPT = "أنت محلل مصاريف شخصية. هتاخد ملخص أرقام (مش رسايل). رد بالعامية المصرية وباختصار (أقل من 250 كلمة): ١) أهم ٣ ملاحظات ومقارنة بالشهور اللي فاتت ٢) أي حاجة غريبة أو مرتفعة ٣) ٣ نصايح عملية للتوفير بأرقام. متخترعش أرقام مش في البيانات."
+
+    /** On-demand only: sends a compact aggregate to a stronger model and returns the plain-text insights. */
+    fun analyze(provider: String, apiKey: String, summary: String): String {
+        if (provider == "gemini") {
+            val req = JSONObject()
+                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", ANALYSIS_PROMPT))))
+                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", summary)))))
+            var last: AiError? = null
+            for (m in listOf("gemini-3.5-flash", GEMINI_FALLBACK)) {
+                try {
+                    val r = post("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent", mapOf("x-goog-api-key" to apiKey), req, "Gemini")
+                    return r.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")
+                        ?: throw AiError("رد فاضي")
+                } catch (e: AiError) { last = e; if (e.code != 404 && e.code != 503) throw e }
+            }
+            throw last ?: AiError("Gemini مش متاح")
+        }
+        val req = JSONObject().put("model", "claude-opus-5-5").put("max_tokens", 2000).put("system", ANALYSIS_PROMPT)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", summary)))
+        val resp = post("https://api.anthropic.com/v1/messages", mapOf("x-api-key" to apiKey, "anthropic-version" to "2023-06-01"), req, "Claude")
+        val c = resp.getJSONArray("content")
+        return (0 until c.length()).map { c.getJSONObject(it) }.filter { it.optString("type") == "text" }.joinToString("\n") { it.getString("text") }
+            .ifBlank { throw AiError("رد فاضي") }
+    }
+
     class AiError(msg: String, val code: Int = 0) : Exception(msg)
 
     /** Returns parsed result per index in [batch]. */

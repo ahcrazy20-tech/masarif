@@ -1,0 +1,38 @@
+package com.masarif.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Builds a small aggregate summary (no raw messages) for the on-demand deep analysis. */
+object Analysis {
+    fun summary(db: Db, egypt: Boolean): String {
+        val months = JSONArray()
+        for (off in 0 downTo -3) {
+            val (f, t) = monthRange(off)
+            val tx = db.txBetween(f, t).filter { (it.currency == "EGP") == egypt }
+            if (tx.isEmpty()) continue
+            fun net(x: Tx) = if (x.type == "refund") -x.amount else x.amount
+            val spend = tx.filter { it.type != "income" }
+            val cur = spend.groupBy { it.currency }.maxByOrNull { e -> e.value.sumOf { net(it) } }?.key ?: continue
+            val sp = spend.filter { it.currency == cur }
+            val o = JSONObject().put("month", java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(f))
+                .put("currency", cur).put("spent", r(sp.sumOf { net(it) })).put("transactions", sp.size)
+                .put("income", r(tx.filter { it.type == "income" && it.currency == cur }.sumOf { it.amount }))
+                .put("refunds", r(sp.filter { it.type == "refund" }.sumOf { it.amount }))
+            val cats = JSONObject()
+            sp.groupBy { it.category }.mapValues { e -> e.value.sumOf { net(it) } }.entries.sortedByDescending { it.value }
+                .forEach { cats.put(it.key, r(it.value)) }
+            o.put("by_category", cats)
+            val merchants = JSONArray()
+            sp.filter { it.type == "expense" && it.merchant.isNotBlank() }.groupBy { it.merchant.lowercase() }
+                .entries.sortedByDescending { e -> e.value.sumOf { it.amount } }.take(8).forEach { e ->
+                    merchants.put(JSONObject().put("name", e.value.first().merchant).put("total", r(e.value.sumOf { it.amount })).put("count", e.value.size))
+                }
+            o.put("top_merchants", merchants)
+            months.put(o)
+        }
+        return JSONObject().put("region", if (egypt) "Egypt" else "Saudi Arabia").put("months_newest_first", months).toString()
+    }
+
+    private fun r(v: Double) = Math.round(v * 100) / 100.0
+}

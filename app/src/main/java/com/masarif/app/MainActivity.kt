@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -46,13 +47,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF0B6E4F))) { App() }
+                val dark = androidx.compose.foundation.isSystemInDarkTheme()
+                MaterialTheme(colorScheme = if (dark) darkColorScheme(
+                    primary = Color(0xFF6FD3A8), onPrimary = Color(0xFF00382A), background = Color(0xFF101412), surface = Color(0xFF101412),
+                    surfaceVariant = Color(0xFF1E2622), secondaryContainer = Color(0xFF254034)
+                ) else lightColorScheme(
+                    primary = Color(0xFF0B6E4F), background = Color(0xFFFFFBFF), surface = Color(0xFFFFFBFF),
+                    surfaceVariant = Color(0xFFE6EFEA), secondaryContainer = Color(0xFFCDEBDD)
+                )) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App() } }
             }
         }
     }
 }
 
-private fun monthRange(offset: Int): Pair<Long, Long> {
+fun monthRange(offset: Int): Pair<Long, Long> {
     val c = Calendar.getInstance()
     c.set(Calendar.DAY_OF_MONTH, 1); c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0)
     c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0)
@@ -171,8 +179,8 @@ fun HomeScreen(
             if (needReview > 0) Text("⚠️ $needReview عملية محتاجة مراجعة", color = Color(0xFF9A6700), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
         }
         item {
-            Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                Column(Modifier.padding(16.dp)) {
+            Card(Modifier.fillMaxWidth().padding(vertical = 8.dp).animateContentSize(), shape = RoundedCornerShape(24.dp)) {
+                Column(Modifier.padding(20.dp)) {
                     Text("إجمالي المصاريف", style = MaterialTheme.typography.labelLarge)
                     val byCur = expenses.groupBy { it.currency }.mapValues { e -> e.value.sumOf { net(it) } }
                     if (byCur.isEmpty()) Text("0", style = MaterialTheme.typography.headlineMedium)
@@ -199,11 +207,34 @@ fun HomeScreen(
             item { Text("حسب الفئة ($mainCur)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 8.dp)) }
             items(cats) { (cat, sum) ->
                 Column(Modifier.padding(vertical = 4.dp)) {
-                    Row { Text(cat, Modifier.weight(1f)); Text(fmt(sum)) }
-                    Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFFE6EFEA))) {
-                        Box(Modifier.fillMaxWidth((sum / max).toFloat()).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+                    Row { Text(catIcon(cat) + " " + cat, Modifier.weight(1f)); Text(fmt(sum)) }
+                    Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                        val frac by androidx.compose.animation.core.animateFloatAsState((sum / max).toFloat(), label = "bar")
+                        Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
                     }
                 }
+            }
+        }
+        item {
+            val ctx = LocalContext.current
+            val scope = rememberCoroutineScope()
+            var busy by remember { mutableStateOf(false) }
+            var result by remember { mutableStateOf<String?>(null) }
+            Button(onClick = {
+                busy = true
+                scope.launch(Dispatchers.IO) {
+                    val prefs = Prefs(ctx)
+                    result = try {
+                        if (prefs.activeKey.isBlank()) "حط مفتاح الـ AI في الإعدادات الأول."
+                        else Ai.analyze(prefs.provider, prefs.activeKey, Analysis.summary(Db.get(ctx), egypt))
+                    } catch (e: Exception) { "فشل التحليل: ${e.message}" }
+                    busy = false
+                }
+            }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text(if (busy) "بيحلل..." else "🧠 تحليل أعمق (بيستخدم موديل أقوى مرة واحدة)") }
+            result?.let { r ->
+                AlertDialog(onDismissRequest = { result = null }, title = { Text("تحليل مصاريفك") },
+                    text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(r) } },
+                    confirmButton = { TextButton(onClick = { result = null }) { Text("تمام") } })
             }
         }
         item { Text("العمليات", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)) }
@@ -220,7 +251,7 @@ private val dateFmt = SimpleDateFormat("d MMM، h:mm a", Locale("ar"))
 fun TxRow(tx: Tx, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(tx.merchant.ifBlank { "غير معروف" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(catIcon(tx.category) + " " + tx.merchant.ifBlank { "غير معروف" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${tx.category} • ${dateFmt.format(tx.date)}" + (if (tx.source == "ai") " • AI" else "") + (if (tx.type == "refund") " • مرتجع" else "") + (if (tx.review) " • ⚠️ راجع" else ""),
                 style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         }
@@ -327,4 +358,9 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             Db.get(ctx).resetParsed(); onSync()
         }, enabled = !syncing) { Text("امسح وأعد قراءة كل الرسايل من الأول") }
     }
+}
+
+fun catIcon(c: String) = when (c) {
+    "أكل ومطاعم" -> "🍔"; "سوبرماركت" -> "🛒"; "مواصلات وبنزين" -> "🚗"; "فواتير واشتراكات" -> "🧾"
+    "تسوق" -> "🛍️"; "صحة" -> "💊"; "ترفيه" -> "🎬"; "تحويلات" -> "🔁"; "سحب نقدي" -> "🏧"; "تعليم" -> "🎓"; else -> "📦"
 }

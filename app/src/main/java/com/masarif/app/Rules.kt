@@ -18,7 +18,7 @@ object Rules {
     private val cardPhrase = Regex("\\b(debit|credit|mada|visa|master)\\s*card\\b|بطاقة\\s*(ال)?(ائتمان\\w*|مدى)|مدى", RegexOption.IGNORE_CASE)
 
     private val expenseWords = Regex(
-        "(خصم|مخصوم|شراء|مشتريات|سحب|دفع|مدفوع|سداد|purchase|debited|\\bdebit\\b|spent|withdraw|payment|\\bpaid\\b|\\bpos\\b|تحويل صادر|تم تحويل)",
+        "(خصم|مخصوم|شراء|مشتريات|سحب|دفع|مدفوع|سداد|purchase|authorized|authorised|debited|\\bdebit\\b|spent|withdraw|payment|\\bpaid\\b|\\bpos\\b|تحويل صادر|تم تحويل)",
         RegexOption.IGNORE_CASE
     )
     private val incomeWords = Regex(
@@ -27,6 +27,14 @@ object Rules {
     )
     // Reminders / future charges (e.g. Tabby "will be charged tomorrow"): the real charge arrives as its own bank SMS.
     private val reminderWords = Regex("(will be (charged|debited|deducted)|is due|due (on|tomorrow|today)|reminder|upcoming|سيتم (خصم|سحب)|سوف يتم|تذكير|مستحق|القسط القادم)", RegexOption.IGNORE_CASE)
+    private val refundWords = Regex("(refund|reversal|reversed|returned|استرداد|مرتجع|إرجاع|ارجاع|عكس عملية)", RegexOption.IGNORE_CASE)
+    // "available credit limit is SAR 13,466.32", "الرصيد المتاح 500": never an amount of the transaction
+    private val balanceMask = Regex(
+        "(?:(?:available|avail\\.?|new|current|remaining)\\s+)?(?:credit\\s+)?(?:limit|balance)\\s*(?:is|:|=|of)?\\s*(?:(?:$CUR)\\s*)?(?:$NUM)(?:\\s*(?:$CUR))?" +
+            "|(?:الرصيد|رصيدك|الحد)[^\\d]{0,25}(?:$NUM)(?:\\s*(?:$CUR))?",
+        RegexOption.IGNORE_CASE
+    )
+    fun clean(body: String) = balanceMask.replace(body, " ")
     private val failedWords = Regex("(رفض|مرفوض|فشل|declined|failed|insufficient|غير كاف|pending|معلق)", RegexOption.IGNORE_CASE)
     private val merchantRx = Regex(
         "(?:\\bat\\b|عند|لدى|لدي|\\bfrom\\b|\\bto\\b|إلى|الى|لصالح|في)\\s+([A-Za-z\\u0600-\\u06FF0-9&'*._ -]{2,40}?)" +
@@ -54,15 +62,17 @@ object Rules {
     fun isOtp(body: String) = otpWords.containsMatchIn(body) && standaloneCode.containsMatchIn(body)
 
     /** Cheap check that the message mentions money at all. */
-    fun mentionsMoney(body: String) = amountCurFirst.containsMatchIn(body) || amountNumFirst.containsMatchIn(body)
+    fun mentionsMoney(body: String) = clean(body).let { amountCurFirst.containsMatchIn(it) || amountNumFirst.containsMatchIn(it) }
 
     /** Returns a result only when sure; null means "ask the AI". */
-    fun parse(body: String): Parsed? {
+    fun parse(raw: String): Parsed? {
+        val body = clean(raw)
         if (failedWords.containsMatchIn(body) || reminderWords.containsMatchIn(body)) return Parsed("ignore")
         val dir = cardPhrase.replace(body, " ")
+        val refund = refundWords.containsMatchIn(dir)
         val exp = expenseWords.containsMatchIn(dir)
         val inc = incomeWords.containsMatchIn(dir)
-        if (exp == inc) return null
+        if (!refund && exp == inc) return null
 
         val m1 = amountNumFirst.find(body)
         val m2 = amountCurFirst.find(body)
@@ -78,13 +88,19 @@ object Rules {
         if (merchant.isEmpty() || merchant.all { it.isDigit() || it == '*' }) return null
 
         return Parsed(
-            type = if (exp) "expense" else "income",
+            type = if (refund) "refund" else if (exp) "expense" else "income",
             amount = amount,
             currency = currencyCode(cur),
             merchant = merchant,
             category = guessCategory(merchant, body),
+            review = distinctAmounts(body) > 1,
         )
     }
+
+    /** How many different amounts the message holds (fees, installments...): more than one means "please check". */
+    private fun distinctAmounts(body: String): Int =
+        (amountCurFirst.findAll(body).map { it.groupValues[2] } + amountNumFirst.findAll(body).map { it.groupValues[1] })
+            .map { it.replace(",", "").toDoubleOrNull() }.filterNotNull().toSet().size
 
     fun currencyCode(c: String): String = when (c.uppercase().replace(".", "")) {
         "EGP", "LE", "جنيه", "جنية", "جم", "جم" -> "EGP"

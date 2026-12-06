@@ -15,6 +15,7 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew testDebugUnitTest --no-daemon
       - run: ./gradlew assembleRelease --no-daemon
       - run: cp app/build/outputs/apk/release/app-release.apk masarif.apk
       - uses: actions/upload-artifact@v4

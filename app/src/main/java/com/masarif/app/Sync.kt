@@ -20,6 +20,14 @@ object Sync {
         )
     }
 
+    /** Cheap sanity check on an AI answer: the amount must literally appear in the SMS. */
+    private fun suspicious(p: Parsed, sms: Sms): Boolean {
+        if (p.type == "ignore") return false
+        val plain = java.math.BigDecimal.valueOf(p.amount).stripTrailingZeros().toPlainString()
+        val body = sms.body.replace(",", "")
+        return p.merchant.isBlank() || p.amount >= 10_000 || !(body.contains(plain) || body.contains("$plain.00"))
+    }
+
     fun readInbox(ctx: Context, since: Long): List<Sms> {
         val out = ArrayList<Sms>()
         ctx.contentResolver.query(
@@ -65,7 +73,7 @@ object Sync {
                     try {
                         val res = Ai.parse(prefs.provider, prefs.activeKey, chunk, prefs.geminiModel)
                         chunk.forEachIndexed { i, sms ->
-                            res[i]?.let { db.save(sms, it, "ai"); byAi++ }
+                            res[i]?.let { db.save(sms, it.copy(review = suspicious(it, sms)), "ai"); byAi++ }
                         }
                     } catch (e: Exception) {
                         err = e.message ?: e.toString(); break

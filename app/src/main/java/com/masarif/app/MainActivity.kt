@@ -120,6 +120,7 @@ fun App() {
                         when (action) {
                             is TxAction.Category -> db.setCategory(tx, action.cat)
                             TxAction.Delete -> db.delete(tx)
+                            TxAction.Confirm -> db.confirm(tx)
                         }
                         withContext(Dispatchers.Main) { refreshKey++ }
                     }
@@ -134,15 +135,21 @@ fun App() {
 sealed class TxAction {
     data class Category(val cat: String) : TxAction()
     data object Delete : TxAction()
+    data object Confirm : TxAction()
 }
 
 @Composable
 fun HomeScreen(
-    txs: List<Tx>, monthOffset: Int, setMonth: (Int) -> Unit, syncing: Boolean, status: String,
+    allTxs: List<Tx>, monthOffset: Int, setMonth: (Int) -> Unit, syncing: Boolean, status: String,
     onSync: () -> Unit, onAction: (Tx, TxAction) -> Unit,
 ) {
     var selected by remember { mutableStateOf<Tx?>(null) }
-    val expenses = txs.filter { it.type == "expense" }
+    var egypt by remember { mutableStateOf(false) }
+    // Egypt (EGP) is kept completely apart from the Saudi/other currencies.
+    val txs = allTxs.filter { (it.currency == "EGP") == egypt }
+    val needReview = txs.count { it.review }
+    fun net(t: Tx) = if (t.type == "refund") -t.amount else t.amount
+    val expenses = txs.filter { it.type == "expense" || it.type == "refund" }
     val monthName = remember(monthOffset) {
         SimpleDateFormat("MMMM yyyy", Locale("ar")).format(monthRange(monthOffset).first)
     }
@@ -157,10 +164,17 @@ fun HomeScreen(
             }
         }
         item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !egypt, onClick = { egypt = false }, label = { Text("🇸🇦 السعودية") })
+                FilterChip(selected = egypt, onClick = { egypt = true }, label = { Text("🇪🇬 مصر (جنيه)") })
+            }
+            if (needReview > 0) Text("⚠️ $needReview عملية محتاجة مراجعة", color = Color(0xFF9A6700), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+        }
+        item {
             Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Text("إجمالي المصاريف", style = MaterialTheme.typography.labelLarge)
-                    val byCur = expenses.groupBy { it.currency }.mapValues { e -> e.value.sumOf { it.amount } }
+                    val byCur = expenses.groupBy { it.currency }.mapValues { e -> e.value.sumOf { net(it) } }
                     if (byCur.isEmpty()) Text("0", style = MaterialTheme.typography.headlineMedium)
                     byCur.forEach { (cur, sum) ->
                         Text("${fmt(sum)} $cur", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -177,11 +191,11 @@ fun HomeScreen(
             }
         }
         // Category breakdown (main currency only, the one with the most spending).
-        val mainCur = expenses.groupBy { it.currency }.maxByOrNull { e -> e.value.sumOf { it.amount } }?.key
+        val mainCur = expenses.groupBy { it.currency }.maxByOrNull { e -> e.value.sumOf { net(it) } }?.key
         if (mainCur != null) {
             val cats = expenses.filter { it.currency == mainCur }.groupBy { it.category }
-                .mapValues { e -> e.value.sumOf { it.amount } }.toList().sortedByDescending { it.second }
-            val max = cats.first().second
+                .mapValues { e -> e.value.sumOf { net(it) } }.toList().filter { it.second > 0 }.sortedByDescending { it.second }
+            val max = cats.firstOrNull()?.second ?: 1.0
             item { Text("حسب الفئة ($mainCur)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 8.dp)) }
             items(cats) { (cat, sum) ->
                 Column(Modifier.padding(vertical = 4.dp)) {
@@ -207,10 +221,10 @@ fun TxRow(tx: Tx, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(tx.merchant.ifBlank { "غير معروف" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${tx.category} • ${dateFmt.format(tx.date)}" + if (tx.source == "ai") " • AI" else "",
+            Text("${tx.category} • ${dateFmt.format(tx.date)}" + (if (tx.source == "ai") " • AI" else "") + (if (tx.type == "refund") " • مرتجع" else "") + (if (tx.review) " • ⚠️ راجع" else ""),
                 style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         }
-        val inc = tx.type == "income"
+        val inc = tx.type != "expense"
         Text((if (inc) "+" else "-") + fmt(tx.amount) + " " + tx.currency,
             color = if (inc) Color(0xFF0B6E4F) else Color(0xFFB3261E), fontWeight = FontWeight.Bold)
     }
@@ -236,7 +250,7 @@ fun TxDialog(tx: Tx, onDismiss: () -> Unit, onAction: (TxAction) -> Unit) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("تمام") } },
+        confirmButton = { TextButton(onClick = { if (tx.review) onAction(TxAction.Confirm) else onDismiss() }) { Text(if (tx.review) "صح ✓" else "تمام") } },
         dismissButton = { TextButton(onClick = { onAction(TxAction.Delete) }) { Text("امسح العملية", color = Color(0xFFB3261E)) } },
     )
 }

@@ -17,7 +17,8 @@ object Ai {
     fun modelName(provider: String, gemini: String = GEMINI_MODEL) = if (provider == "gemini") gemini else CLAUDE_MODEL
 
     private val SYSTEM = """You read bank, card and wallet SMS (Arabic or English). For each numbered message return:
-type: "expense" (money left the account: purchase, payment, bill, withdrawal, outgoing transfer, fee), "income" (money came in), or "ignore" (OTP/code, ad, balance only, declined, failed, pending).
+type: "expense" (money left the account: purchase, card authorization, payment, bill, withdrawal, outgoing transfer, fee), "income" (money came in), "refund" (a previous purchase was refunded/reversed), or "ignore" (OTP/code, ad, balance only, declined, failed, pending, or a reminder that something WILL be charged later, e.g. Tabby/Tamara installment reminders).
+The amount is the transaction amount only, never the account balance or available credit limit. Currency must be what the message says (EGP for Egyptian pounds, SAR for riyals).
 amount (number), currency (ISO code like EGP, SAR, USD), merchant (short name, empty if none), category (from the list).
 Return one item per message, using its number as i."""
 
@@ -26,7 +27,7 @@ Return one item per message, using its number as i."""
             .put("type", "object")
             .put("properties", JSONObject()
                 .put("i", JSONObject().put("type", "integer"))
-                .put("type", JSONObject().put("type", "string").put("enum", JSONArray(listOf("expense", "income", "ignore"))))
+                .put("type", JSONObject().put("type", "string").put("enum", JSONArray(listOf("expense", "income", "refund", "ignore"))))
                 .put("amount", JSONObject().put("type", "number"))
                 .put("currency", JSONObject().put("type", "string"))
                 .put("merchant", JSONObject().put("type", "string"))
@@ -89,7 +90,7 @@ Return one item per message, using its number as i."""
         fun t(x: String) = JSONObject().put("type", x)
         val item = JSONObject().put("type", "OBJECT").put("properties", JSONObject()
             .put("i", t("INTEGER"))
-            .put("type", t("STRING").put("enum", JSONArray(listOf("expense", "income", "ignore"))))
+            .put("type", t("STRING").put("enum", JSONArray(listOf("expense", "income", "refund", "ignore"))))
             .put("amount", t("NUMBER")).put("currency", t("STRING")).put("merchant", t("STRING"))
             .put("category", t("STRING").put("enum", JSONArray(CATEGORIES))))
             .put("required", JSONArray(listOf("i", "type", "amount", "currency", "merchant", "category")))

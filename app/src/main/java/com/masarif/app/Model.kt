@@ -2,13 +2,14 @@ package com.masarif.app
 
 data class Sms(val id: Long, val sender: String, val body: String, val date: Long)
 
-/** type: expense | income | ignore */
+/** type: expense | income | refund | ignore */
 data class Parsed(
     val type: String,
     val amount: Double = 0.0,
     val currency: String = "",
     val merchant: String = "",
     val category: String = "أخرى",
+    val review: Boolean = false,
 )
 
 data class Tx(
@@ -22,6 +23,7 @@ data class Tx(
     val category: String,
     val source: String,
     val body: String,
+    val review: Boolean = false,
 )
 
 val CATEGORIES = listOf(

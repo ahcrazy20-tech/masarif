@@ -27,7 +27,7 @@ object Rules {
     )
     // Reminders / future charges (e.g. Tabby "will be charged tomorrow"): the real charge arrives as its own bank SMS.
     private val reminderWords = Regex("(will be (charged|debited|deducted)|is due|due (on|tomorrow|today)|reminder|upcoming|سيتم (خصم|سحب)|سوف يتم|تذكير|مستحق|القسط القادم)", RegexOption.IGNORE_CASE)
-    private val refundWords = Regex("(refund|reversal|reversed|returned|استرداد|مرتجع|إرجاع|ارجاع|عكس عملية)", RegexOption.IGNORE_CASE)
+    private val refundWords = Regex("(refund|reversal|reversed|returned|[اإأ]ستردا[دء]|مرتجع|[اإأ]رجاع|عكس عملية)", RegexOption.IGNORE_CASE)
     // "available credit limit is SAR 13,466.32", "الرصيد المتاح 500": never an amount of the transaction
     private val balanceMask = Regex(
         "(?:(?:available|avail\\.?|new|current|remaining)\\s+)?(?:credit\\s+)?(?:limit|balance)\\s*(?:is|:|=|of)?\\s*(?:(?:$CUR)\\s*)?(?:$NUM)(?:\\s*(?:$CUR))?" +
@@ -36,11 +36,63 @@ object Rules {
     )
     fun clean(body: String) = balanceMask.replace(body, " ")
     private val failedWords = Regex("(رفض|مرفوض|فشل|declined|failed|insufficient|غير كاف|pending|معلق)", RegexOption.IGNORE_CASE)
+    // Latin merchant names inside Arabic text: "من Temu وإعادته ..." -> Temu
+    private val latinMerchantRx = Regex("(?:من|from|at|لدى|عند)\\s+([A-Za-z][A-Za-z0-9&'._ -]{1,30}?)(?=\\s+[\\u0600-\\u06FF]|\\s+(?:on|using|via|card)\\b|[.,،:\\n]|$)", RegexOption.IGNORE_CASE)
     private val merchantRx = Regex(
-        "(?:\\bat\\b|عند|لدى|لدي|\\bfrom\\b|\\bto\\b|إلى|الى|لصالح|في)\\s+([A-Za-z\\u0600-\\u06FF0-9&'*._ -]{2,40}?)" +
+        "(?:\\bat\\b|عند|لدى|لدي|\\bfrom\\b|(?<![\\u0600-\\u06FF])من|\\bto\\b|إلى|الى|لصالح|في)\\s+([A-Za-z\\u0600-\\u06FF0-9&'*._ -]{2,40}?)" +
             "(?=\\s+(?:on|في|بتاريخ|يوم|بتاريخ|date|using|via|بواسطة|ب?بطاقة|card)\\b|[.,،:\\n]|\$)",
         RegexOption.IGNORE_CASE
     )
+
+    // BNPL apps (Tamara / Tabby) only announce plans and installments; the real charge is the bank's own SMS.
+    private val bnplSender = Regex("tamara|tabby|تمارا|تابي", RegexOption.IGNORE_CASE)
+    private val installmentNotice = Regex("(دفعة مقسمة|مقسمة إلى|مقسّمة|تأكيد دفعة|split (in|into) \\d|pay in \\d|in \\d+ (installments|payments))", RegexOption.IGNORE_CASE)
+    fun isBnplNotice(sender: String, body: String) = bnplSender.containsMatchIn(sender) || installmentNotice.containsMatchIn(body)
+
+    data class Meta(val bank: String, val card: String, val method: String)
+
+    private val banks = listOf(
+        "بنك الرياض" to "riyad\\s*bank|riyadbank|بنك الرياض",
+        "مصرف الراجحي" to "al\\s*rajhi|alrajhi|الراجحي",
+        "البنك الأهلي (SNB)" to "\\bsnb\\b|alahli|al\\s*ahli|\\bncb\\b|الأهلي|الاهلي",
+        "ساب" to "\\bsabb\\b|ساب",
+        "الإنماء" to "alinma|الإنماء|الانماء",
+        "البنك السعودي الفرنسي" to "\\bbsf\\b|fransi|الفرنسي",
+        "البنك العربي" to "\\banb\\b|arab\\s*national|العربي الوطني",
+        "بنك الجزيرة" to "aljazira|al\\s*jazira|الجزيرة",
+        "بنك البلاد" to "albilad|al\\s*bilad|البلاد",
+        "stc bank" to "stc\\s*bank|stcpay|stc\\s*pay",
+        "برق" to "\\bbarq\\b|برق",
+        "الإمارات دبي الوطني" to "emirates\\s*nbd|\\benbd\\b|الإمارات دبي",
+        "أبوظبي التجاري" to "\\badcb\\b",
+        "مشرق" to "mashreq|المشرق",
+        "CIB" to "\\bcib\\b|التجاري الدولي",
+        "البنك الأهلي المصري" to "\\bnbe\\b|national bank of egypt",
+        "بنك مصر" to "banque\\s*misr|بنك مصر",
+        "QNB" to "\\bqnb\\b",
+        "Tabby" to "tabby",
+        "Tamara" to "tamara|تمارا",
+    ).map { it.first to Regex(it.second, RegexOption.IGNORE_CASE) }
+
+    private val cardRx = Regex("(?:xx+|\\*+|ending(?:\\s+(?:in|with))?|المنتهية بـ?|تنتهي بـ?|رقم|card|بطاقة)\\s*[:#]?\\s*[xX*]*\\s*(\\d{4})\\b", RegexOption.IGNORE_CASE)
+    private val methods = listOf(
+        "Apple Pay" to "apple\\s*pay|ابل باي|آبل باي",
+        "STC Pay" to "stc\\s*pay",
+        "سحب صراف" to "\\batm\\b|صراف|سحب نقدي",
+        "تحويل" to "transfer|تحويل|حوالة|instapay|انستاباي",
+        "أونلاين" to "online|internet|اونلاين|أونلاين|انترنت|إنترنت",
+        "نقاط بيع" to "\\bpos\\b|نقاط بيع|مدى",
+    ).map { it.first to Regex(it.second, RegexOption.IGNORE_CASE) }
+
+    /** Source bank (sender first, then the text), card last 4 digits and payment method. */
+    fun meta(sender: String, body: String): Meta {
+        val bank = banks.firstOrNull { it.second.containsMatchIn(sender) }?.first
+            ?: banks.firstOrNull { it.second.containsMatchIn(body) }?.first ?: ""
+        val card = cardRx.find(body)?.groupValues?.get(1) ?: ""
+        val method = methods.firstOrNull { it.second.containsMatchIn(body) }?.first
+            ?: if (card.isNotEmpty() && Regex("card|بطاقة", RegexOption.IGNORE_CASE).containsMatchIn(body)) "بطاقة" else ""
+        return Meta(bank, card, method)
+    }
 
     fun normalize(s: String): String {
         val sb = StringBuilder(s.length)
@@ -84,7 +136,7 @@ object Rules {
         val amount = num.replace(",", "").toDoubleOrNull() ?: return null
         if (amount <= 0) return null
 
-        val merchant = merchantRx.find(body)?.groupValues?.get(1)?.trim()?.trimEnd('-', '.', ' ').orEmpty()
+        val merchant = (latinMerchantRx.find(body) ?: merchantRx.find(body))?.groupValues?.get(1)?.trim()?.trimEnd('-', '.', ' ').orEmpty()
         if (merchant.isEmpty() || merchant.all { it.isDigit() || it == '*' }) return null
 
         return Parsed(

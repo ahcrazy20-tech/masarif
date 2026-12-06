@@ -27,4 +27,23 @@ class RulesTest {
         val p = Rules.parse("Purchase SAR 35.00 at Starbucks. Available balance SAR 4,210.77")
         assertEquals(35.0, p!!.amount, 0.001)
     }
+
+    @Test fun tamaraOtpWithAmount_isOtp() {
+        assertTrue(Rules.isOtp(Rules.normalize("9376 هو رمز التحقق لتسجيل الدخول إلى تمارا لمبلغ SAR 285 لدى ألدو أونلاين. لا تشاركه مع أحد.")))
+    }
+    @Test fun installmentConfirmation_isNotAnExpense() {
+        assertTrue(Rules.isBnplNotice("Tamara", "x"))
+        assertTrue(Rules.isBnplNotice("INFO", "تأكيد دفعة مقسمة إلى 3\nالمتجر: Aldo Online - Alothaim Life\nالطلب: SAR 285.00\nالتاريخ: 03/01/2027"))
+        assertFalse(Rules.isBnplNotice("RiyadBank", "Purchase SAR 95.00 at Tamara card XX1234"))
+    }
+    @Test fun arabicRefund_isRefundOfTemu() {
+        val p = Rules.parse("تمت معالجة إستردادك بقيمة SAR 53.22 من Temu وإعادته إلى بطاقتك المنتهية بـ 3206. سيظهر المبلغ في حسابك خلال 7 أيام، حسب البنك الخاص بك. الرقم المرجعي هو 745538962732730943")
+        assertNotNull(p); assertEquals("refund", p!!.type); assertEquals(53.22, p.amount, 0.001); assertEquals("Temu", p.merchant)
+    }
+    @Test fun metaBankCardMethod() {
+        val m = Rules.meta("RiyadBank", "Purchase via Apple Pay SAR 20 at Panda, card ending 8687")
+        assertEquals("بنك الرياض", m.bank); assertEquals("8687", m.card); assertEquals("Apple Pay", m.method)
+        assertEquals("الإمارات دبي الوطني", Rules.meta("ENBD", "Your card XX1234 was used").bank)
+        assertEquals("", Rules.meta("12345", "hello").bank)
+    }
 }

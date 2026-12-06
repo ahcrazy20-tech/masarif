@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -153,8 +154,11 @@ fun HomeScreen(
 ) {
     var selected by remember { mutableStateOf<Tx?>(null) }
     var egypt by remember { mutableStateOf(false) }
+    var src by remember { mutableStateOf("") }
     // Egypt (EGP) is kept completely apart from the Saudi/other currencies.
-    val txs = allTxs.filter { (it.currency == "EGP") == egypt }
+    val regionTxs = allTxs.filter { (it.currency == "EGP") == egypt }
+    val sources = regionTxs.map { srcKey(it) }.distinct().sorted()
+    val txs = if (src.isEmpty() || src !in sources) regionTxs else regionTxs.filter { srcKey(it) == src }
     val needReview = txs.count { it.review }
     fun net(t: Tx) = if (t.type == "refund") -t.amount else t.amount
     val expenses = txs.filter { it.type == "expense" || it.type == "refund" }
@@ -175,6 +179,10 @@ fun HomeScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = !egypt, onClick = { egypt = false }, label = { Text("🇸🇦 السعودية") })
                 FilterChip(selected = egypt, onClick = { egypt = true }, label = { Text("🇪🇬 مصر (جنيه)") })
+            }
+            if (sources.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = src.isEmpty(), onClick = { src = "" }, label = { Text("كل المصادر") })
+                sources.forEach { s -> FilterChip(selected = src == s, onClick = { src = s }, label = { Text(s) }) }
             }
             if (needReview > 0) Text("⚠️ $needReview عملية محتاجة مراجعة", color = Color(0xFF9A6700), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
         }
@@ -252,7 +260,7 @@ fun TxRow(tx: Tx, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(catIcon(tx.category) + " " + tx.merchant.ifBlank { "غير معروف" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${tx.category} • ${dateFmt.format(tx.date)}" + (if (tx.source == "ai") " • AI" else "") + (if (tx.type == "refund") " • مرتجع" else "") + (if (tx.review) " • ⚠️ راجع" else ""),
+            Text("${tx.category} • ${dateFmt.format(tx.date)}" + (if (tx.source == "ai") " • AI" else "") + (if (tx.type == "refund") " • مرتجع" else "") + (if (tx.bank.isNotBlank() || tx.card.isNotBlank()) " • " + srcKey(tx) else "") + (if (tx.method.isNotBlank()) " • ${tx.method}" else "") + (if (tx.review) " • ⚠️ راجع" else ""),
                 style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         }
         val inc = tx.type != "expense"
@@ -269,6 +277,8 @@ fun TxDialog(tx: Tx, onDismiss: () -> Unit, onAction: (TxAction) -> Unit) {
         title = { Text(tx.merchant.ifBlank { "عملية" }) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (tx.bank.isNotBlank() || tx.card.isNotBlank() || tx.method.isNotBlank())
+                    Text("🏦 " + srcKey(tx) + (if (tx.method.isNotBlank()) " • ${tx.method}" else ""), fontWeight = FontWeight.SemiBold)
                 Text(tx.body, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 Spacer(Modifier.height(12.dp))
                 Text("غيّر الفئة (هتتطبق على كل عمليات التاجر ده):", style = MaterialTheme.typography.labelLarge)
@@ -359,6 +369,9 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
         }, enabled = !syncing) { Text("امسح وأعد قراءة كل الرسايل من الأول") }
     }
 }
+
+/** "بنك الرياض ••8687" - what the source filter groups by. */
+fun srcKey(t: Tx) = t.bank.ifBlank { "غير معروف" } + if (t.card.isNotBlank()) " ••${t.card}" else ""
 
 fun catIcon(c: String) = when (c) {
     "أكل ومطاعم" -> "🍔"; "سوبرماركت" -> "🛒"; "مواصلات وبنزين" -> "🚗"; "فواتير واشتراكات" -> "🧾"

@@ -10,6 +10,9 @@ data class Parsed(
     val merchant: String = "",
     val category: String = "أخرى",
     val review: Boolean = false,
+    val bank: String = "",
+    val card: String = "",
+    val method: String = "",
 )
 
 data class Tx(
@@ -24,6 +27,9 @@ data class Tx(
     val source: String,
     val body: String,
     val review: Boolean = false,
+    val bank: String = "",
+    val card: String = "",
+    val method: String = "",
 )
 
 val CATEGORIES = listOf(

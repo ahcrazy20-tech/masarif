@@ -5,7 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 2) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 3) {
     companion object {
         @Volatile private var inst: Db? = null
         fun get(ctx: Context) = inst ?: synchronized(this) { inst ?: Db(ctx.applicationContext).also { inst = it } }
@@ -16,7 +16,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         db.execSQL("CREATE TABLE seen(sms_id INTEGER PRIMARY KEY, status TEXT NOT NULL)")
         db.execSQL(
             """CREATE TABLE tx(id INTEGER PRIMARY KEY AUTOINCREMENT, sms_id INTEGER UNIQUE, date INTEGER,
-               type TEXT, amount REAL, currency TEXT, merchant TEXT, category TEXT, source TEXT, body TEXT, review INTEGER DEFAULT 0)"""
+               type TEXT, amount REAL, currency TEXT, merchant TEXT, category TEXT, source TEXT, body TEXT, review INTEGER DEFAULT 0, bank TEXT DEFAULT '', card TEXT DEFAULT '', method TEXT DEFAULT '')"""
         )
         // Remembers the category the user chose for a merchant.
         db.execSQL("CREATE TABLE merchant_cat(merchant TEXT PRIMARY KEY, category TEXT)")
@@ -24,6 +24,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
 
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("ALTER TABLE tx ADD COLUMN review INTEGER DEFAULT 0")
+        if (o < 3) for (c in listOf("bank", "card", "method")) db.execSQL("ALTER TABLE tx ADD COLUMN $c TEXT DEFAULT ''")
     }
 
     fun seenIds(): Set<Long> = readableDatabase.rawQuery("SELECT sms_id FROM seen", null).use { c ->
@@ -47,6 +48,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
                     put("sms_id", sms.id); put("date", sms.date); put("type", p.type)
                     put("amount", p.amount); put("currency", p.currency); put("merchant", p.merchant)
                     put("category", cat); put("source", source); put("body", sms.body); put("review", if (p.review) 1 else 0)
+                    put("bank", p.bank); put("card", p.card); put("method", p.method)
                 }, SQLiteDatabase.CONFLICT_IGNORE)
             }
             markSeen(sms.id, if (p.type == "ignore") "ignored" else source)
@@ -89,13 +91,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
     fun delete(tx: Tx) = writableDatabase.execSQL("DELETE FROM tx WHERE id=?", arrayOf(tx.id))
 
     fun txBetween(from: Long, to: Long): List<Tx> = readableDatabase.rawQuery(
-        "SELECT id,sms_id,date,type,amount,currency,merchant,category,source,body,review FROM tx WHERE date>=? AND date<? ORDER BY date DESC",
+        "SELECT id,sms_id,date,type,amount,currency,merchant,category,source,body,review,bank,card,method FROM tx WHERE date>=? AND date<? ORDER BY date DESC",
         arrayOf(from.toString(), to.toString())
     ).use { c ->
         buildList {
             while (c.moveToNext()) add(
                 Tx(c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3), c.getDouble(4), c.getString(5),
-                    c.getString(6), c.getString(7), c.getString(8), c.getString(9), c.getInt(10) == 1)
+                    c.getString(6), c.getString(7), c.getString(8), c.getString(9), c.getInt(10) == 1, c.getString(11) ?: "", c.getString(12) ?: "", c.getString(13) ?: "")
             )
         }
     }

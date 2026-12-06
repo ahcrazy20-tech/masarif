@@ -28,6 +28,9 @@ object Sync {
         return p.merchant.isBlank() || p.amount >= 10_000 || !(body.contains(plain) || body.contains("$plain.00"))
     }
 
+    private fun withMeta(p: Parsed, sms: Sms): Parsed =
+        Rules.meta(sms.sender, sms.body).let { p.copy(bank = it.bank, card = it.card, method = it.method) }
+
     fun readInbox(ctx: Context, since: Long): List<Sms> {
         val out = ArrayList<Sms>()
         ctx.contentResolver.query(
@@ -53,12 +56,12 @@ object Sync {
         for (raw in fresh) {
             val sms = raw.copy(body = Rules.normalize(raw.body))
             when {
-                Rules.isPersonalSender(sms.sender) || Rules.isOtp(sms.body) || !Rules.mentionsMoney(sms.body) -> {
+                Rules.isPersonalSender(sms.sender) || Rules.isOtp(sms.body) || Rules.isBnplNotice(sms.sender, sms.body) || !Rules.mentionsMoney(sms.body) -> {
                     db.markSeen(sms.id, "ignored"); skipped++
                 }
                 else -> {
                     val p = Rules.parse(sms.body)
-                    if (p != null) { db.save(sms, p, "rule"); byRules++ } else forAi.add(sms)
+                    if (p != null) { db.save(sms, withMeta(p, sms), "rule"); byRules++ } else forAi.add(sms)
                 }
             }
         }
@@ -73,7 +76,7 @@ object Sync {
                     try {
                         val res = Ai.parse(prefs.provider, prefs.activeKey, chunk, prefs.geminiModel)
                         chunk.forEachIndexed { i, sms ->
-                            res[i]?.let { db.save(sms, it.copy(review = suspicious(it, sms)), "ai"); byAi++ }
+                            res[i]?.let { db.save(sms, withMeta(it.copy(review = suspicious(it, sms)), sms), "ai"); byAi++ }
                         }
                     } catch (e: Exception) {
                         err = e.message ?: e.toString(); break

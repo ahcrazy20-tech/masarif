@@ -7,6 +7,15 @@ class Prefs(ctx: Context) {
     var apiKey: String
         get() = p.getString("api_key", "") ?: ""
         set(v) = p.edit().putString("api_key", v.trim()).apply()
+    var geminiKey: String
+        get() = p.getString("gemini_key", "") ?: ""
+        set(v) = p.edit().putString("gemini_key", v.trim()).apply()
+    /** "gemini" (default) or "claude" */
+    var provider: String
+        get() = p.getString("provider", "gemini") ?: "gemini"
+        set(v) = p.edit().putString("provider", v).apply()
+    /** Key of the currently selected provider. */
+    val activeKey: String get() = if (provider == "gemini") geminiKey else apiKey
     var useAi: Boolean
         get() = p.getBoolean("use_ai", true)
         set(v) = p.edit().putBoolean("use_ai", v).apply()

@@ -243,6 +243,8 @@ fun TxDialog(tx: Tx, onDismiss: () -> Unit, onAction: (TxAction) -> Unit) {
 
 @Composable
 fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
+    var provider by remember { mutableStateOf(prefs.provider) }
+    var geminiKey by remember { mutableStateOf(prefs.geminiKey) }
     var key by remember { mutableStateOf(prefs.apiKey) }
     var useAi by remember { mutableStateOf(prefs.useAi) }
     var days by remember { mutableStateOf(prefs.daysBack.toString()) }
@@ -250,15 +252,29 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
 
     Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("الإعدادات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        OutlinedTextField(
-            value = key, onValueChange = { key = it; saved = false }, label = { Text("Claude API key") },
-            singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
-        )
-        Text("المفتاح متخزن على موبايلك بس. من console.anthropic.com", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+        Text("مزود الـ AI", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = provider == "gemini", onClick = { provider = "gemini"; saved = false }, label = { Text("Gemini") })
+            FilterChip(selected = provider == "claude", onClick = { provider = "claude"; saved = false }, label = { Text("Claude Haiku") })
+        }
+        if (provider == "gemini") {
+            OutlinedTextField(
+                value = geminiKey, onValueChange = { geminiKey = it; saved = false }, label = { Text("Gemini API key") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+            )
+            Text("من aistudio.google.com/apikey", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+        } else {
+            OutlinedTextField(
+                value = key, onValueChange = { key = it; saved = false }, label = { Text("Claude API key") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+            )
+            Text("من console.anthropic.com", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+        }
+        Text("المفاتيح متخزنة على موبايلك بس.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("استخدم الـ AI للرسايل الصعبة")
-                Text("بيتبعتله بس الرسايل اللي القواعد مفهمتهاش، مجمعة في طلب واحد، بموديل ${Ai.MODEL}.",
+                Text("بيتبعتله بس الرسايل اللي القواعد مفهمتهاش، مجمعة في طلب واحد، بموديل ${Ai.modelName(provider)}.",
                     style = MaterialTheme.typography.bodySmall, color = Color.Gray)
             }
             Switch(checked = useAi, onCheckedChange = { useAi = it; saved = false })
@@ -269,7 +285,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth()
         )
         Button(onClick = {
-            prefs.apiKey = key; prefs.useAi = useAi; prefs.daysBack = days.toIntOrNull()?.coerceIn(1, 365) ?: 60
+            prefs.provider = provider; prefs.geminiKey = geminiKey; prefs.apiKey = key; prefs.useAi = useAi; prefs.daysBack = days.toIntOrNull()?.coerceIn(1, 365) ?: 60
             saved = true; onSync()
         }, enabled = !syncing) { Text(if (saved) "اتحفظ ✓" else "احفظ واقرا الرسايل") }
     }

@@ -58,12 +58,12 @@ object Sync {
         var byAi = 0
         var err: String? = null
         if (forAi.isNotEmpty()) {
-            if (!prefs.useAi || prefs.apiKey.isBlank()) {
-                err = "${forAi.size} رسالة محتاجة AI (حط الـ API key في الإعدادات)"
+            if (!prefs.useAi || prefs.activeKey.isBlank()) {
+                err = "${forAi.size} رسالة محتاجة AI (حط مفتاح الـ AI في الإعدادات)"
             } else {
                 for (chunk in forAi.chunked(BATCH)) {
                     try {
-                        val res = Ai.parse(prefs.apiKey, chunk)
+                        val res = Ai.parse(prefs.provider, prefs.activeKey, chunk)
                         chunk.forEachIndexed { i, sms ->
                             res[i]?.let { db.save(sms, it, "ai"); byAi++ }
                         }

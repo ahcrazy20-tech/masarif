@@ -3,6 +3,5 @@ build/
 local.properties
 .idea/
 *.iml
-*.keystore
 *.p12
 *.jks

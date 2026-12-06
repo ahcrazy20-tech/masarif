@@ -18,12 +18,10 @@ android {
 
     signingConfigs {
         create("fixed") {
-            // The real key lives only in GitHub secrets (KEYSTORE_B64 / KEYSTORE_PASSWORD); CI writes it to release.p12.
-            val pw = System.getenv("KEYSTORE_PASSWORD")
-            if (pw != null) {
-                storeFile = file("release.p12"); storeType = "PKCS12"
-                storePassword = pw; keyAlias = "masarif"; keyPassword = pw
-            }
+            // Fixed key kept in this repo on purpose (personal app): every build is signed the same,
+            // so updates install over the previous version.
+            storeFile = file("masarif.keystore")
+            storePassword = "masarif"; keyAlias = "masarif"; keyPassword = "masarif"
         }
     }
 

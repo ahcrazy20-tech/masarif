@@ -2,7 +2,7 @@ package com.masarif.app
 
 data class Sms(val id: Long, val sender: String, val body: String, val date: Long)
 
-/** type: expense | income | refund | ignore */
+/** type: expense | income | refund | transfer (between own accounts, counted nowhere) | ignore */
 data class Parsed(
     val type: String,
     val amount: Double = 0.0,
@@ -13,6 +13,7 @@ data class Parsed(
     val bank: String = "",
     val card: String = "",
     val method: String = "",
+    val conf: Int = 90,
 )
 
 data class Tx(
@@ -30,9 +31,12 @@ data class Tx(
     val bank: String = "",
     val card: String = "",
     val method: String = "",
+    val conf: Int = 100,
 )
 
 val CATEGORIES = listOf(
     "أكل ومطاعم", "سوبرماركت", "مواصلات وبنزين", "فواتير واشتراكات", "تسوق",
-    "صحة", "ترفيه", "تحويلات", "سحب نقدي", "تعليم", "أخرى",
+    "صحة", "ترفيه", "تحويلات", "سحب نقدي", "تعليم", "رسوم بنكية", "أخرى",
 )
+
+val INCOME_CATEGORIES = listOf("راتب", "تحويل وارد", "عمولة / مكافأة", "دخل آخر")

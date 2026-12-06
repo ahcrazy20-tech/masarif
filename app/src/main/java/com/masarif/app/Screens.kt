@@ -64,22 +64,29 @@ fun InsightsScreen() {
     var cmp by remember { mutableStateOf(emptyList<Triple<String, Double, Double>>()) }
     var daily by remember { mutableStateOf(emptyMap<Int, Double>()) }
 
-    LaunchedEffect(egypt) {
+    var wk by remember { mutableStateOf(List(7) { 0.0 }) }
+    var srcInc by remember { mutableStateOf(emptyList<Pair<String, Double>>()) }
+    var mi by remember { mutableStateOf(emptyList<Triple<String, Double, Double>>()) }
+    LaunchedEffect(egypt, PeriodState.kind, PeriodState.offset, PeriodState.from, PeriodState.to) {
         withContext(Dispatchers.IO) {
             fun net(t: Tx) = if (t.type == "refund") -t.amount else t.amount
-            val ms = (-5..0).map { off ->
-                val (f, t) = monthRange(off)
-                val sum = db.txBetween(f, t).filter { (it.currency == "EGP") == egypt && it.type != "income" }.sumOf { net(it) }
-                SimpleDateFormat("MMM", Locale("ar")).format(f) to sum
-            }
-            val (f, t) = monthRange(0)
-            val cur = db.txBetween(f, t).filter { (it.currency == "EGP") == egypt && it.type != "income" }
+            fun mine(t: Tx) = (t.currency == "EGP") == egypt
+            val fmt = SimpleDateFormat("MMM", Locale("ar"))
+            val ms = (-5..0).map { off -> val (f, t) = monthRange(off); (fmt.format(f)) to Stats.spentIn(db, egypt, f, t) }
             months = ms
+            mi = (-5..0).map { off -> val (f, t) = monthRange(off); Triple(fmt.format(f), Stats.incomeIn(db, egypt, f, t), Stats.spentIn(db, egypt, f, t)) }
+            val (f, t) = PeriodState.range(); val (pf, pt) = PeriodState.prevRange()
+            val all = db.txBetween(f, t).filter { mine(it) }
+            val cur = all.filter { Stats.isSpend(it) }
             merchants = cur.filter { it.merchant.isNotBlank() }.groupBy { it.merchant }.mapValues { e -> e.value.sumOf { net(it) } }.toList().sortedByDescending { it.second }.take(6)
             banks = cur.groupBy { srcKey(it) }.mapValues { e -> e.value.sumOf { net(it) } }.toList().sortedByDescending { it.second }
-            val a = Stats.byCategory(db, egypt, 0); val b = Stats.byCategory(db, egypt, -1)
+            srcInc = all.filter { it.type == "income" }.groupBy { it.category.ifBlank { "دخل آخر" } }.mapValues { e -> e.value.sumOf { it.amount } }.toList().sortedByDescending { it.second }
+            val w = DoubleArray(7); val cal = java.util.Calendar.getInstance()
+            cur.forEach { cal.timeInMillis = it.date; w[(cal.get(java.util.Calendar.DAY_OF_WEEK) + 1) % 7] += net(it) }
+            wk = w.toList()
+            val a = Stats.byCategoryIn(db, egypt, f, t); val b = Stats.byCategoryIn(db, egypt, pf, pt)
             cmp = (a.keys + b.keys).distinct().map { Triple(it, a[it] ?: 0.0, b[it] ?: 0.0) }.sortedByDescending { it.second + it.third }.take(7)
-            daily = Stats.daily(db, egypt, 0)
+            daily = if (PeriodState.kind == "month") Stats.daily(db, egypt, f, t) else emptyMap()
             rec = Recurring.detect(db, egypt)
             bnpl = db.bnpl()
         }
@@ -88,12 +95,28 @@ fun InsightsScreen() {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("التحليلات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         RegionChips(egypt) { egypt = it }
+        PeriodBar()
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            Column(Modifier.padding(16.dp)) { Text("دخل ↔ مصروف (آخر ٦ شهور)", fontWeight = FontWeight.SemiBold); Spacer(Modifier.height(8.dp)); PairBars(mi) }
+        }
+        if (srcInc.isNotEmpty()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("💰 مصادر الدخل (${PeriodState.label()})", fontWeight = FontWeight.SemiBold)
+                srcInc.forEach { (m, v) -> Row(Modifier.padding(vertical = 3.dp)) { Text(m, Modifier.weight(1f)); Text("+" + money(v), fontWeight = FontWeight.Bold, color = Color(0xFF1B9E6B)) } }
+            }
+        }
+        if (wk.any { it > 0 }) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("📅 المصروف حسب أيام الأسبوع", fontWeight = FontWeight.SemiBold); Spacer(Modifier.height(8.dp))
+                Bars(listOf("س","ح","ن","ث","ر","خ","ج").zip(wk))
+            }
+        }
         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(16.dp)) { Text("مصاريف آخر ٦ شهور", fontWeight = FontWeight.SemiBold); Spacer(Modifier.height(8.dp)); Bars(months) }
         }
         if (cmp.isNotEmpty()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(16.dp)) {
-                Text("مقارنة بالشهر اللي فات", fontWeight = FontWeight.SemiBold)
+                Text("مقارنة بالفترة اللي فاتت", fontWeight = FontWeight.SemiBold)
                 cmp.forEach { (c, now, prev) ->
                     val up = now > prev
                     Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -104,7 +127,7 @@ fun InsightsScreen() {
                 }
             }
         }
-        if (daily.isNotEmpty()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        if (daily.isNotEmpty() && PeriodState.kind == "month") Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(16.dp)) {
                 Text("🔥 خريطة الصرف اليومي", fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
@@ -114,13 +137,13 @@ fun InsightsScreen() {
         }
         if (merchants.isNotEmpty()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(16.dp)) {
-                Text("أكتر تجار الشهر ده", fontWeight = FontWeight.SemiBold)
+                Text("أكتر التجار", fontWeight = FontWeight.SemiBold)
                 merchants.forEach { (m, v) -> Row(Modifier.padding(vertical = 3.dp)) { Text(m, Modifier.weight(1f)); Text(money(v), fontWeight = FontWeight.Bold) } }
             }
         }
         if (banks.isNotEmpty()) Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(16.dp)) {
-                Text("حسب البنك / الكارت (الشهر ده)", fontWeight = FontWeight.SemiBold)
+                Text("حسب البنك / الكارت", fontWeight = FontWeight.SemiBold)
                 banks.forEach { (m, v) -> Row(Modifier.padding(vertical = 3.dp)) { Text("🏦 $m", Modifier.weight(1f)); Text(money(v), fontWeight = FontWeight.Bold) } }
             }
         }
@@ -242,8 +265,8 @@ fun BudgetScreen() {
 }
 
 @Composable
-fun CategoryPicker(selected: String, onPick: (String) -> Unit) {
-    CATEGORIES.forEach { c ->
+fun CategoryPicker(selected: String, onPick: (String) -> Unit, list: List<String> = CATEGORIES) {
+    list.forEach { c ->
         Row(Modifier.fillMaxWidth().clickable { onPick(c) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             RadioButton(selected = c == selected, onClick = { onPick(c) }); Text(catIcon(c) + " " + c)
         }
@@ -277,18 +300,23 @@ fun EditDialog(tx: Tx, onDismiss: () -> Unit, onSave: (String, Double) -> Unit, 
 }
 
 @Composable
-fun ManualDialog(egypt: Boolean, onDismiss: () -> Unit, onAdd: (String, Double, String) -> Unit) {
+fun ManualDialog(egypt: Boolean, onDismiss: () -> Unit, onAdd: (String, Double, String, Boolean) -> Unit) {
+    var income by remember { mutableStateOf(false) }
     var m by remember { mutableStateOf("") }
     var a by remember { mutableStateOf("") }
     var c by remember { mutableStateOf("أخرى") }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("مصروف يدوي (${if (egypt) "EGP" else "SAR"})") },
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("إضافة يدوي (${if (egypt) "EGP" else "SAR"})") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(m, { m = it }, label = { Text("التاجر / الوصف") }, singleLine = true)
                 OutlinedTextField(a, { a = it }, label = { Text("المبلغ") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                CategoryPicker(c) { c = it }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !income, onClick = { income = false; c = "أخرى" }, label = { Text("مصروف") })
+                    FilterChip(selected = income, onClick = { income = true; c = "دخل آخر" }, label = { Text("دخل") })
+                }
+                CategoryPicker(c, { c = it }, if (income) INCOME_CATEGORIES else CATEGORIES)
             }
         },
-        confirmButton = { TextButton(enabled = (a.toDoubleOrNull() ?: 0.0) > 0, onClick = { onAdd(m.trim(), a.toDouble(), c) }) { Text("أضف") } },
+        confirmButton = { TextButton(enabled = (a.toDoubleOrNull() ?: 0.0) > 0, onClick = { onAdd(m.trim(), a.toDouble(), c, income) }) { Text("أضف") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } })
 }

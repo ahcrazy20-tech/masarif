@@ -44,7 +44,7 @@ class DailyWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
         val flags = c.getSharedPreferences("alerts", Context.MODE_PRIVATE)
         val weekKey = "week_" + cal.get(Calendar.YEAR) + "_" + cal.get(Calendar.WEEK_OF_YEAR)
         if (Prefs(c).weekly && cal.get(Calendar.DAY_OF_WEEK) == Calendar.FRIDAY && !flags.getBoolean(weekKey, false)) {
-            val tx = db.txBetween(now - 14 * day, now).filter { it.currency != "EGP" && it.type != "income" }
+            val tx = db.txBetween(now - 14 * day, now).filter { it.currency != "EGP" && Stats.isSpend(it) }
             val thisWeek = tx.filter { it.date >= now - 7 * day }
             val last = tx.filter { it.date < now - 7 * day }.sumOf { Stats.net(it) }
             val sum = thisWeek.sumOf { Stats.net(it) }

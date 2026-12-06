@@ -24,7 +24,7 @@ object Budgets {
     /** This month's spend per category and per bank for one region. */
     fun spend(db: Db, egypt: Boolean): Pair<Map<String, Double>, Map<String, Double>> {
         val (f, t) = monthRange(0)
-        val tx = db.txBetween(f, t).filter { (it.currency == "EGP") == egypt && it.type != "income" }
+        val tx = db.txBetween(f, t).filter { (it.currency == "EGP") == egypt && Stats.isSpend(it) }
         return tx.groupBy { it.category }.mapValues { e -> e.value.sumOf { net(it) } } to
             tx.groupBy { it.bank.ifBlank { "غير معروف" } }.mapValues { e -> e.value.sumOf { net(it) } }
     }

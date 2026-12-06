@@ -78,7 +78,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ThemeState.load(Prefs(this))
+        ThemeState.load(Prefs(this)); PeriodState.load(Prefs(this))
         androidx.work.WorkManager.getInstance(this).enqueueUniquePeriodicWork("daily", androidx.work.ExistingPeriodicWorkPolicy.KEEP,
             androidx.work.PeriodicWorkRequestBuilder<DailyWorker>(12, java.util.concurrent.TimeUnit.HOURS).build())
         if (Prefs(this).quickAdd) QuickAdd.post(this)
@@ -119,7 +119,6 @@ fun App() {
 
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var tab by remember { mutableIntStateOf(0) }
-    var monthOffset by remember { mutableIntStateOf(0) }
     var txs by remember { mutableStateOf(emptyList<Tx>()) }
     var status by remember { mutableStateOf(prefs.lastStatus) }
     var refreshKey by remember { mutableIntStateOf(0) }
@@ -132,8 +131,8 @@ fun App() {
     val syncing = work.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
     LaunchedEffect(syncing) { if (!syncing) { status = prefs.lastStatus; refreshKey++ } }
 
-    LaunchedEffect(monthOffset, refreshKey) {
-        val (f, t) = monthRange(monthOffset)
+    LaunchedEffect(PeriodState.kind, PeriodState.offset, PeriodState.from, PeriodState.to, refreshKey) {
+        val (f, t) = PeriodState.range()
         txs = withContext(Dispatchers.IO) { db.txBetween(f, t) }
     }
 
@@ -166,7 +165,7 @@ fun App() {
             } else androidx.compose.animation.AnimatedContent(targetState = tab, label = "tabs",
                 transitionSpec = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) }) { t ->
                 when (t) {
-                    0 -> HomeScreen(txs, monthOffset, { monthOffset = it }, syncing, status, onSync = { Sync.enqueue(ctx) }) { tx, action ->
+                    0 -> HomeScreen(txs, syncing, status, onSync = { Sync.enqueue(ctx) }) { tx, action ->
                         activity.lifecycleScope.launch(Dispatchers.IO) {
                             when (action) {
                                 is TxAction.Category -> db.setCategory(tx!!, action.cat)
@@ -175,7 +174,23 @@ fun App() {
                                 TxAction.Block -> db.block(tx!!)
                                 is TxAction.Edit -> db.updateTx(tx!!, action.merchant, action.amount)
                                 is TxAction.Split -> db.split(tx!!, action.amount, action.cat)
-                                is TxAction.Add -> db.addManual(System.currentTimeMillis(), action.merchant, action.amount, if (action.egypt) "EGP" else "SAR", action.cat)
+                                is TxAction.Add -> db.addManual(System.currentTimeMillis(), action.merchant, action.amount, if (action.egypt) "EGP" else "SAR", action.cat, if (action.income) "income" else "expense")
+                                is TxAction.SetType -> {
+                                    val t = tx!!
+                                    db.setType(t, action.type, when (action.type) { "income" -> Rules.incomeCategory(t.body); "expense" -> Rules.guessCategory(t.merchant, t.body); else -> null })
+                                    if (action.type == "transfer" && t.merchant.isNotBlank()) db.addAlias(t.merchant)   // learn: this counterparty is one of my accounts
+                                }
+                                TxAction.Verify -> {
+                                    val t = tx!!
+                                    val msg = try {
+                                        if (prefs.activeKey.isBlank()) "حط مفتاح الـ AI في الإعدادات" else {
+                                            val sms = Sms(t.smsId, t.bank, t.body, t.date)
+                                            val r = Ai.parse(prefs.provider, prefs.activeKey, listOf(sms), prefs.geminiModel)[0]
+                                            if (r == null || r.type == "ignore") "الـ AI شايف إنها مش عملية مالية" else { db.applyParsed(t, Sync.scored(r, sms)); "اتحققت بالـ AI ✓" }
+                                        }
+                                    } catch (e: Exception) { "فشل التحقق: ${e.message}" }
+                                    withContext(Dispatchers.Main) { android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show() }
+                                }
                                 TxAction.OpenEdit -> {}
                             }
                             withContext(Dispatchers.Main) { refreshKey++ }
@@ -199,7 +214,9 @@ sealed class TxAction {
     data object OpenEdit : TxAction()
     data class Edit(val merchant: String, val amount: Double) : TxAction()
     data class Split(val amount: Double, val cat: String) : TxAction()
-    data class Add(val merchant: String, val amount: Double, val cat: String, val egypt: Boolean) : TxAction()
+    data class Add(val merchant: String, val amount: Double, val cat: String, val egypt: Boolean, val income: Boolean = false) : TxAction()
+    data class SetType(val type: String) : TxAction()
+    data object Verify : TxAction()
 }
 
 @Composable
@@ -293,6 +310,18 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             Text("📅 ملخص أسبوعي (الجمعة)", Modifier.weight(1f))
             Switch(checked = weekly, onCheckedChange = { weekly = it; prefs.weekly = it })
         }
+        var aliases by remember { mutableStateOf(emptyList<String>()) }
+        var newAlias by remember { mutableStateOf("") }
+        LaunchedEffect(Unit) { aliases = withContext(Dispatchers.IO) { Db.get(ctx).aliases() } }
+        Text("🔁 حساباتي", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("التحويل بين حساباتك (بنك ← برق أو STC Pay) مش بيتحسب دخل ولا مصروف. برق وSTC Pay معروفين تلقائي، وأي اسم أو رقم تضيفه هنا بيتعامل نفس المعاملة.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(newAlias, { newAlias = it }, singleLine = true, label = { Text("اسمك أو آخر أرقام حساب") }, modifier = Modifier.weight(1f))
+            Button(enabled = newAlias.isNotBlank(), onClick = { val a = newAlias; newAlias = ""; scope.launch(Dispatchers.IO) { Db.get(ctx).addAlias(a); aliases = Db.get(ctx).aliases() } }) { Text("ضيف") }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            aliases.forEach { a -> FilterChip(selected = true, onClick = { scope.launch(Dispatchers.IO) { Db.get(ctx).removeAlias(a); aliases = Db.get(ctx).aliases() } }, label = { Text("$a ✕") }) }
+        }
         var lock by remember { mutableStateOf(prefs.lock) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("🔒 قفل التطبيق بالبصمة", Modifier.weight(1f))
@@ -317,5 +346,6 @@ fun srcKey(t: Tx) = t.bank.ifBlank { "غير معروف" } + if (t.card.isNotBla
 
 fun catIcon(c: String) = when (c) {
     "أكل ومطاعم" -> "🍔"; "سوبرماركت" -> "🛒"; "مواصلات وبنزين" -> "🚗"; "فواتير واشتراكات" -> "🧾"
+    "راتب" -> "💼"; "تحويل وارد" -> "📥"; "عمولة / مكافأة" -> "🎁"; "دخل آخر" -> "💵"; "رسوم بنكية" -> "🏷️"
     "تسوق" -> "🛍️"; "صحة" -> "💊"; "ترفيه" -> "🎬"; "تحويلات" -> "🔁"; "سحب نقدي" -> "🏧"; "تعليم" -> "🎓"; else -> "📦"
 }

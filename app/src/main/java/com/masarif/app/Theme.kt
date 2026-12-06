@@ -45,6 +45,7 @@ fun catColor(cat: String): Color = when (cat) {
     "أكل ومطاعم" -> Color(0xFFE8743B); "سوبرماركت" -> Color(0xFF2E9E6B); "مواصلات وبنزين" -> Color(0xFF3B82C4)
     "فواتير واشتراكات" -> Color(0xFF8E5BD0); "تسوق" -> Color(0xFFD9468F); "صحة" -> Color(0xFFD64545)
     "ترفيه" -> Color(0xFFE0A100); "تحويلات" -> Color(0xFF5B7C99); "سحب نقدي" -> Color(0xFF7A8B3C); "تعليم" -> Color(0xFF2AA3A3)
+    "راتب", "تحويل وارد", "عمولة / مكافأة", "دخل آخر" -> Color(0xFF1B9E6B); "رسوم بنكية" -> Color(0xFF9C6B3C)
     else -> Color(0xFF8A8F98)
 }
 

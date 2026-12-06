@@ -19,7 +19,7 @@ object Widget {
         val ids = mgr.getAppWidgetIds(ComponentName(ctx, MasarifWidget::class.java))
         if (ids.isEmpty()) return
         val (f, t) = monthRange(0)
-        val sar = Db.get(ctx).txBetween(f, t).filter { it.currency != "EGP" && it.type != "income" }
+        val sar = Db.get(ctx).txBetween(f, t).filter { it.currency != "EGP" && Stats.isSpend(it) }
         val total = sar.sumOf { if (it.type == "refund") -it.amount else it.amount }
         val rv = RemoteViews(ctx.packageName, R.layout.widget)
         rv.setTextViewText(R.id.w_total, String.format(Locale.US, "%,.0f", total) + " SAR")

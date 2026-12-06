@@ -5,7 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 5) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 6) {
     companion object {
         @Volatile private var inst: Db? = null
         fun get(ctx: Context) = inst ?: synchronized(this) { inst ?: Db(ctx.applicationContext).also { inst = it } }
@@ -16,7 +16,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         db.execSQL("CREATE TABLE seen(sms_id INTEGER PRIMARY KEY, status TEXT NOT NULL)")
         db.execSQL(
             """CREATE TABLE tx(id INTEGER PRIMARY KEY AUTOINCREMENT, sms_id INTEGER UNIQUE, date INTEGER,
-               type TEXT, amount REAL, currency TEXT, merchant TEXT, category TEXT, source TEXT, body TEXT, review INTEGER DEFAULT 0, bank TEXT DEFAULT '', card TEXT DEFAULT '', method TEXT DEFAULT '')"""
+               type TEXT, amount REAL, currency TEXT, merchant TEXT, category TEXT, source TEXT, body TEXT, conf INTEGER DEFAULT 100, review INTEGER DEFAULT 0, bank TEXT DEFAULT '', card TEXT DEFAULT '', method TEXT DEFAULT '')"""
         )
         // Remembers the category the user chose for a merchant.
         db.execSQL("CREATE TABLE merchant_cat(merchant TEXT PRIMARY KEY, category TEXT)")
@@ -26,10 +26,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("ALTER TABLE tx ADD COLUMN review INTEGER DEFAULT 0")
         if (o < 5) createExtra(db)
+        if (o < 6) { db.execSQL("ALTER TABLE tx ADD COLUMN conf INTEGER DEFAULT 100"); db.execSQL("CREATE TABLE IF NOT EXISTS alias(name TEXT PRIMARY KEY)") }
         if (o < 3) for (c in listOf("bank", "card", "method")) db.execSQL("ALTER TABLE tx ADD COLUMN $c TEXT DEFAULT ''")
     }
 
     private fun createExtra(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS alias(name TEXT PRIMARY KEY)")
         db.execSQL("CREATE TABLE IF NOT EXISTS merchant_block(merchant TEXT PRIMARY KEY)")
         db.execSQL("CREATE TABLE IF NOT EXISTS budget(k TEXT PRIMARY KEY, amount REAL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS bill(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, amount REAL, currency TEXT, every_days INTEGER, next_due INTEGER, bank TEXT, status TEXT, source TEXT, remind_days INTEGER DEFAULT 2, last_remind INTEGER DEFAULT 0)")
@@ -51,16 +53,19 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         val db = writableDatabase
         db.beginTransaction()
         try {
-            if (p.type == "expense" || p.type == "income" || p.type == "refund") {
+            var type = p.type
+            if ((type == "expense" || type == "income") && Rules.isTransferLike(sms.body) && isOwnAccount(sms, p, type)) type = "transfer"
+            if (type == "expense" || type == "income" || type == "refund" || type == "transfer") {
                 if (isBlocked(p.merchant)) { markSeen(sms.id, "blocked"); db.setTransactionSuccessful(); return }
-                if (isDuplicate(db, sms, p)) { markSeen(sms.id, "dup"); db.setTransactionSuccessful(); return }
+                if (isDuplicate(db, sms, p.copy(type = type))) { markSeen(sms.id, "dup"); db.setTransactionSuccessful(); return }
                 val cat = merchantCategory(p.merchant) ?: p.category
                 db.insertWithOnConflict("tx", null, ContentValues().apply {
-                    put("sms_id", sms.id); put("date", sms.date); put("type", p.type)
+                    put("sms_id", sms.id); put("date", sms.date); put("type", type)
                     put("amount", p.amount); put("currency", p.currency); put("merchant", p.merchant)
-                    put("category", cat); put("source", source); put("body", sms.body); put("review", if (p.review) 1 else 0)
+                    put("category", cat); put("source", source); put("body", sms.body); put("review", if (p.review) 1 else 0); put("conf", p.conf)
                     put("bank", p.bank); put("card", p.card); put("method", p.method)
                 }, SQLiteDatabase.CONFLICT_IGNORE)
+                pairTransfers(db, sms.id)
             }
             markSeen(sms.id, if (p.type == "ignore") "ignored" else source)
             db.setTransactionSuccessful()
@@ -72,6 +77,42 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         "SELECT 1 FROM tx WHERE type=? AND currency=? AND abs(amount-?)<0.005 AND abs(date-?)<=600000 AND (lower(merchant)=? OR merchant='' OR ?='') LIMIT 1",
         arrayOf(p.type, p.currency, p.amount.toString(), sms.date.toString(), p.merchant.lowercase(), p.merchant)
     ).use { it.moveToFirst() }
+
+    fun aliases(): List<String> = readableDatabase.rawQuery("SELECT name FROM alias ORDER BY name", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+    fun addAlias(a: String) { if (a.isNotBlank()) writableDatabase.insertWithOnConflict("alias", null, ContentValues().apply { put("name", a.trim().lowercase()) }, SQLiteDatabase.CONFLICT_IGNORE) }
+    fun removeAlias(a: String) = writableDatabase.execSQL("DELETE FROM alias WHERE name=?", arrayOf(a))
+
+    /** Outgoing money that names one of the user's own wallets (Barq, STC Pay, ...) or saved aliases is a transfer. */
+    private fun isOwnAccount(sms: Sms, p: Parsed, type: String): Boolean {
+        val text = (sms.body + " " + p.merchant).lowercase()
+        if (type == "expense" && Rules.ownWalletRx.containsMatchIn(text)) return true
+        return aliases().any { it in text }
+    }
+
+    /** Same amount leaving one account and arriving in another within 30 minutes = a transfer between own accounts. */
+    private fun pairTransfers(db: SQLiteDatabase, smsId: Long) {
+        db.rawQuery("SELECT id,type,amount,currency,date,bank,body FROM tx WHERE sms_id=?", arrayOf(smsId.toString())).use { c ->
+            if (!c.moveToFirst()) return
+            val id = c.getLong(0); val type = c.getString(1)
+            if (type != "expense" && type != "income") return
+            val other = if (type == "expense") "income" else "expense"
+            val body = c.getString(6) ?: ""
+            db.rawQuery("SELECT id,body FROM tx WHERE id<>? AND type=? AND currency=? AND abs(amount-?)<0.005 AND abs(date-?)<=1800000 AND bank<>? LIMIT 1",
+                arrayOf(id.toString(), other, c.getString(3), c.getDouble(2).toString(), c.getLong(4).toString(), c.getString(5) ?: "")).use { m ->
+                if (m.moveToFirst() && (Rules.isTransferLike(body) || Rules.isTransferLike(m.getString(1) ?: ""))) {
+                    db.execSQL("UPDATE tx SET type='transfer' WHERE id IN (?,?)", arrayOf(id, m.getLong(0)))
+                }
+            }
+        }
+    }
+
+    fun setType(tx: Tx, type: String, category: String? = null) =
+        writableDatabase.execSQL("UPDATE tx SET type=?, category=COALESCE(?, category), review=0 WHERE id=?", arrayOf(type, category, tx.id))
+
+    /** Replace a transaction's fields with a fresh (e.g. AI) reading of the same message. */
+    fun applyParsed(tx: Tx, p: Parsed) = writableDatabase.execSQL(
+        "UPDATE tx SET type=?, amount=?, currency=?, merchant=?, category=?, conf=?, review=? WHERE id=?",
+        arrayOf(p.type, p.amount, p.currency.ifBlank { tx.currency }, p.merchant, p.category, p.conf, if (p.review) 1 else 0, tx.id))
 
     fun isBlocked(m: String): Boolean = m.isNotBlank() && readableDatabase.rawQuery("SELECT 1 FROM merchant_block WHERE merchant=?", arrayOf(m.lowercase())).use { it.moveToFirst() }
 
@@ -110,7 +151,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
             for (t in list) db.insertWithOnConflict("tx", null, ContentValues().apply {
                 put("sms_id", t.smsId); put("date", t.date); put("type", t.type); put("amount", t.amount); put("currency", t.currency)
                 put("merchant", t.merchant); put("category", t.category); put("source", t.source); put("body", t.body)
-                put("review", if (t.review) 1 else 0); put("bank", t.bank); put("card", t.card); put("method", t.method)
+                put("review", if (t.review) 1 else 0); put("conf", t.conf); put("bank", t.bank); put("card", t.card); put("method", t.method)
             }, SQLiteDatabase.CONFLICT_IGNORE)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -165,13 +206,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
     fun delete(tx: Tx) = writableDatabase.execSQL("DELETE FROM tx WHERE id=?", arrayOf(tx.id))
 
     fun txBetween(from: Long, to: Long): List<Tx> = readableDatabase.rawQuery(
-        "SELECT id,sms_id,date,type,amount,currency,merchant,category,source,body,review,bank,card,method FROM tx WHERE date>=? AND date<? ORDER BY date DESC",
+        "SELECT id,sms_id,date,type,amount,currency,merchant,category,source,body,review,bank,card,method,conf FROM tx WHERE date>=? AND date<? ORDER BY date DESC",
         arrayOf(from.toString(), to.toString())
     ).use { c ->
         buildList {
             while (c.moveToNext()) add(
                 Tx(c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3), c.getDouble(4), c.getString(5),
-                    c.getString(6), c.getString(7), c.getString(8), c.getString(9), c.getInt(10) == 1, c.getString(11) ?: "", c.getString(12) ?: "", c.getString(13) ?: "")
+                    c.getString(6), c.getString(7), c.getString(8), c.getString(9), c.getInt(10) == 1, c.getString(11) ?: "", c.getString(12) ?: "", c.getString(13) ?: "", c.getInt(14))
             )
         }
     }

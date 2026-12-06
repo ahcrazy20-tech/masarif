@@ -58,4 +58,9 @@ class RulesTest {
     @Test fun noCurrencyNoExpense() {
         assertFalse(Rules.mentionsMoney("Your parcel 123456 is out for delivery"))
     }
+    @Test fun ownWalletDetected() {
+        assertTrue(Rules.ownWalletRx.containsMatchIn("Transfer to STC Pay wallet"))
+        assertTrue(Rules.ownWalletRx.containsMatchIn("تحويل الى محفظة برق"))
+        assertFalse(Rules.ownWalletRx.containsMatchIn("Purchase at Noon"))
+    }
 }

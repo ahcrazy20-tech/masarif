@@ -34,6 +34,9 @@ class Prefs(ctx: Context) {
     var weekly: Boolean
         get() = p.getBoolean("weekly", true)
         set(v) = p.edit().putBoolean("weekly", v).apply()
+    var periodKind: String
+        get() = p.getString("period_kind", "month") ?: "month"
+        set(v) = p.edit().putString("period_kind", v).apply()
     var useAi: Boolean
         get() = p.getBoolean("use_ai", true)
         set(v) = p.edit().putBoolean("use_ai", v).apply()

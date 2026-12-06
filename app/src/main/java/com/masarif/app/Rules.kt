@@ -38,6 +38,20 @@ object Rules {
     private val failedWords = Regex("(رفض|مرفوض|فشل|declined|failed|insufficient|غير كاف|pending|معلق)", RegexOption.IGNORE_CASE)
     // Latin merchant names inside Arabic text: "من Temu وإعادته ..." -> Temu
     private val latinMerchantRx = Regex("(?:من|from|at|لدى|عند)\\s+([A-Za-z][A-Za-z0-9&'._ -]{1,30}?)(?=\\s+[\\u0600-\\u06FF]|\\s+(?:on|using|via|card)\\b|[.,،:\\n]|$)", RegexOption.IGNORE_CASE)
+    // Many banks print one field per line: "لدى: PANDA", "Merchant: STARBUCKS"
+    private val labelMerchantRx = Regex("(?:التاجر|المتجر|merchant|store|لدى|عند|من|at|to|إلى)\\s*[:：]\\s*([^\\n\\r]{2,40})", RegexOption.IGNORE_CASE)
+    private val labelAmountRx = Regex("(?:المبلغ|مبلغ|amount|amt)\\s*[:：]?\\s*($NUM)", RegexOption.IGNORE_CASE)
+    private val transferWords = Regex("(تحويل|حوالة|transfer|top.?up|إضافة رصيد|اضافة رصيد|شحن|instapay|انستاباي)", RegexOption.IGNORE_CASE)
+    private val salaryWords = Regex("(راتب|رواتب|salary|payroll)", RegexOption.IGNORE_CASE)
+    val ownWalletRx = Regex("(barq|برق|stc\\s*pay|stcpay|اس تي سي باي|إس تي سي باي)", RegexOption.IGNORE_CASE)
+    fun isTransferLike(body: String) = transferWords.containsMatchIn(body)
+
+    fun incomeCategory(body: String): String = when {
+        salaryWords.containsMatchIn(body) -> "راتب"
+        Regex("(عمولة|مكافأة|bonus|commission|cashback|كاش باك)", RegexOption.IGNORE_CASE).containsMatchIn(body) -> "عمولة / مكافأة"
+        transferWords.containsMatchIn(body) -> "تحويل وارد"
+        else -> "دخل آخر"
+    }
     private val merchantRx = Regex(
         "(?:\\bat\\b|عند|لدى|لدي|\\bfrom\\b|(?<![\\u0600-\\u06FF])من|\\bto\\b|إلى|الى|لصالح|في)\\s+([A-Za-z\\u0600-\\u06FF0-9&'*._ -]{2,40}?)" +
             "(?=\\s+(?:on|في|بتاريخ|يوم|بتاريخ|date|using|via|بواسطة|ب?بطاقة|card)\\b|[.,،:\\n]|\$)",
@@ -127,10 +141,10 @@ object Rules {
     fun isOtp(body: String) = otpWords.containsMatchIn(body) && standaloneCode.containsMatchIn(body)
 
     /** Cheap check that the message mentions money at all. */
-    fun mentionsMoney(body: String) = clean(body).let { amountCurFirst.containsMatchIn(it) || amountNumFirst.containsMatchIn(it) }
+    fun mentionsMoney(body: String) = clean(body).let { amountCurFirst.containsMatchIn(it) || amountNumFirst.containsMatchIn(it) || labelAmountRx.containsMatchIn(it) }
 
     /** Returns a result only when sure; null means "ask the AI". */
-    fun parse(raw: String): Parsed? {
+    fun parse(raw: String, sender: String = ""): Parsed? {
         val body = clean(raw)
         if (failedWords.containsMatchIn(body) || reminderWords.containsMatchIn(body)) return Parsed("ignore")
         val dir = cardPhrase.replace(body, " ")
@@ -144,7 +158,11 @@ object Rules {
         val (num, cur) = when {
             m1 != null && (m2 == null || m1.range.first <= m2.range.first) -> m1.groupValues[1] to m1.groupValues[2]
             m2 != null -> m2.groupValues[2] to m2.groupValues[1]
-            else -> return null
+            else -> {
+                // "المبلغ: 50.00" with no currency word: use the bank's home currency
+                val la = labelAmountRx.find(body) ?: return null
+                la.groupValues[1] to (if (isEgyptBank(meta(sender, raw).bank)) "EGP" else "SAR")
+            }
         }
         var amount = num.replace(",", "").toDoubleOrNull() ?: return null
         var curTok = cur
@@ -155,16 +173,21 @@ object Rules {
         }
         if (amount <= 0) return null
 
-        val merchant = (latinMerchantRx.find(body) ?: merchantRx.find(body))?.groupValues?.get(1)?.trim()?.trimEnd('-', '.', ' ').orEmpty()
+        val merchant = (labelMerchantRx.find(body) ?: latinMerchantRx.find(body) ?: merchantRx.find(body))?.groupValues?.get(1)?.trim()?.trimEnd('-', '.', ' ').orEmpty()
         if (merchant.isEmpty() || merchant.all { it.isDigit() || it == '*' }) return null
 
+        var conf = 92
+        if (distinctAmounts(body) > 1) conf -= 25
+        if (merchant.length > 30) conf -= 15
+        if (exp && inc) conf -= 20
         return Parsed(
             type = if (refund) "refund" else if (exp) "expense" else "income",
             amount = amount,
             currency = currencyCode(curTok),
             merchant = merchant,
-            category = guessCategory(merchant, body),
-            review = distinctAmounts(body) > 1,
+            category = if (!refund && !exp) incomeCategory(body) else guessCategory(merchant, body),
+            review = conf < 70,
+            conf = conf,
         )
     }
 
@@ -192,6 +215,7 @@ object Rules {
         "صحة" to "pharmacy|صيدلية|صيدلي|hospital|clinic|مستشفى|عيادة|seif|el ezaby|العزبي|نهدي|nahdi|dawaa",
         "ترفيه" to "cinema|vox|playstation|steam|سينما",
         "سحب نقدي" to "\\batm\\b|صراف|سحب نقدي",
+        "رسوم بنكية" to "\\bfees?\\b|\\bvat\\b|رسوم|ضريبة القيمة|عمولة",
         "تحويلات" to "instapay|transfer|تحويل|انستاباي|محفظة|wallet",
     ).map { it.first to Regex(it.second, RegexOption.IGNORE_CASE) }
 

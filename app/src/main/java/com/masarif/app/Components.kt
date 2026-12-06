@@ -149,3 +149,47 @@ fun DashedDivider() {
         drawLine(c, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 2f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 10f)))
     }
 }
+
+/** Cumulative-spend line for this period (filled) against the previous period (dashed); draws itself in. */
+@Composable
+fun LineChart(cur: List<Float>, prev: List<Float>, modifier: Modifier = Modifier) {
+    val prog = remember { Animatable(0f) }
+    LaunchedEffect(cur) { prog.snapTo(0f); prog.animateTo(1f, tween(1100, easing = FastOutSlowInEasing)) }
+    val main = MaterialTheme.colorScheme.primary
+    val ghost = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    Canvas(modifier.fillMaxWidth().height(150.dp)) {
+        val maxV = maxOf(cur.maxOrNull() ?: 0f, prev.maxOrNull() ?: 0f, 1f)
+        fun line(v: List<Float>): androidx.compose.ui.graphics.Path {
+            val p = androidx.compose.ui.graphics.Path()
+            v.forEachIndexed { i, y -> val px = if (v.size < 2) 0f else i.toFloat() / (v.size - 1) * size.width; val py = size.height - y / maxV * size.height * 0.92f
+                if (i == 0) p.moveTo(px, py) else p.lineTo(px, py) }
+            return p
+        }
+        if (prev.size > 1) drawPath(line(prev), ghost, style = Stroke(width = 3f, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 10f))))
+        if (cur.size > 1) androidx.compose.ui.graphics.drawscope.clipRect(right = size.width * prog.value) {
+            val l = line(cur)
+            val fill = androidx.compose.ui.graphics.Path().apply { addPath(l); lineTo(size.width * (cur.size - 1).toFloat() / (cur.size - 1), size.height); lineTo(0f, size.height); close() }
+            drawPath(fill, Brush.verticalGradient(listOf(main.copy(alpha = 0.35f), Color.Transparent)))
+            drawPath(l, main, style = Stroke(width = 6f, cap = StrokeCap.Round))
+        }
+    }
+}
+
+/** Income (green) vs spending (accent) per label. */
+@Composable
+fun PairBars(items: List<Triple<String, Double, Double>>) {
+    val max = (items.maxOfOrNull { maxOf(it.second, it.third) } ?: 1.0).coerceAtLeast(1.0)
+    Row(Modifier.fillMaxWidth().height(150.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+        items.forEach { (label, inc, exp) ->
+            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
+                    for ((v, col) in listOf(inc to Color(0xFF1B9E6B), exp to MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))) {
+                        val f by animateFloatAsState((v / max).toFloat().coerceIn(0.02f, 1f), tween(800), label = "pb")
+                        Box(Modifier.width(12.dp).fillMaxHeight(f).clip(RoundedCornerShape(5.dp)).background(col))
+                    }
+                }
+                Text(label, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}

@@ -7,12 +7,15 @@ import org.json.JSONObject
 object Analysis {
     fun summary(db: Db, egypt: Boolean, topN: Int = 8): String {
         val months = JSONArray()
-        for (off in 0 downTo -3) {
-            val (f, t) = monthRange(off)
+        val (pf, pt) = PeriodState.range()
+        for (off in 0 downTo -11) {
+            val (mf, mt) = monthRange(off)
+            val f = maxOf(mf, pf); val t = minOf(mt, pt)
+            if (f >= t) continue
             val tx = db.txBetween(f, t).filter { (it.currency == "EGP") == egypt }
             if (tx.isEmpty()) continue
             fun net(x: Tx) = if (x.type == "refund") -x.amount else x.amount
-            val spend = tx.filter { it.type != "income" }
+            val spend = tx.filter { Stats.isSpend(it) }
             val cur = spend.groupBy { it.currency }.maxByOrNull { e -> e.value.sumOf { net(it) } }?.key ?: continue
             val sp = spend.filter { it.currency == cur }
             val o = JSONObject().put("month", java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(f))
@@ -31,7 +34,7 @@ object Analysis {
             o.put("top_merchants", merchants)
             months.put(o)
         }
-        return JSONObject().put("region", if (egypt) "Egypt" else "Saudi Arabia").put("months_newest_first", months).toString()
+        return JSONObject().put("region", if (egypt) "Egypt" else "Saudi Arabia").put("period", PeriodState.label()).put("note", "internal transfers between own accounts are excluded").put("months_newest_first", months).toString()
     }
 
     private fun r(v: Double) = Math.round(v * 100) / 100.0

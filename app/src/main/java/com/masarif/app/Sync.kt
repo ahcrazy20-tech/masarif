@@ -20,12 +20,17 @@ object Sync {
         )
     }
 
-    /** Cheap sanity check on an AI answer: the amount must literally appear in the SMS. */
-    private fun suspicious(p: Parsed, sms: Sms): Boolean {
-        if (p.type == "ignore") return false
+    /** Confidence for an AI answer: it must be backed by the SMS text itself (amount and merchant really appear in it). */
+    fun scored(p: Parsed, sms: Sms): Parsed {
+        if (p.type == "ignore") return p
         val plain = java.math.BigDecimal.valueOf(p.amount).stripTrailingZeros().toPlainString()
         val body = sms.body.replace(",", "")
-        return p.merchant.isBlank() || p.amount >= 10_000 || !(body.contains(plain) || body.contains("$plain.00"))
+        var c = 70
+        if (body.contains(plain) || body.contains("$plain.00")) c += 18 else c -= 25
+        if (p.merchant.isBlank()) c -= 25 else if (sms.body.contains(p.merchant, ignoreCase = true)) c += 10
+        if (p.amount >= 10_000) c -= 15
+        c = c.coerceIn(0, 100)
+        return p.copy(conf = c, review = c < 70)
     }
 
     private fun withMeta(p: Parsed, sms: Sms): Parsed =
@@ -69,7 +74,7 @@ object Sync {
                     db.markSeen(sms.id, "ignored"); skipped++
                 }
                 else -> {
-                    val p = Rules.parse(sms.body)
+                    val p = Rules.parse(sms.body, sms.sender)
                     if (p != null) { db.save(sms, withMeta(p, sms), "rule"); byRules++ } else forAi.add(sms)
                 }
             }
@@ -85,7 +90,7 @@ object Sync {
                     try {
                         val res = Ai.parse(prefs.provider, prefs.activeKey, chunk, prefs.geminiModel)
                         chunk.forEachIndexed { i, sms ->
-                            res[i]?.let { db.save(sms, withMeta(it.copy(review = suspicious(it, sms)), sms), "ai"); byAi++ }
+                            res[i]?.let { db.save(sms, withMeta(scored(it, sms), sms), "ai"); byAi++ }
                         }
                     } catch (e: Exception) {
                         err = e.message ?: e.toString(); break

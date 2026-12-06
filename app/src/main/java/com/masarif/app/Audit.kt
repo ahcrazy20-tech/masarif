@@ -17,7 +17,8 @@ import java.util.Locale
 /** Reconciliation: what is counted, what is excluded and why, for the selected period. */
 @Composable
 fun AuditDialog(onDismiss: () -> Unit) {
-    val db = remember { Db.get(LocalContext.current) }
+    val ctx = LocalContext.current
+    val db = remember { Db.get(ctx) }
     var txs by remember { mutableStateOf(emptyList<Tx>()) }
     LaunchedEffect(PeriodState.kind, PeriodState.offset, PeriodState.from, PeriodState.to) {
         txs = withContext(Dispatchers.IO) { PeriodState.range().let { (f, t) -> db.txBetween(f, t) } }

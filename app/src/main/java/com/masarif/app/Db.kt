@@ -43,6 +43,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         buildSet { while (c.moveToNext()) add(c.getLong(0)) }
     }
 
+    fun fullDoneIds(): Set<Long> = readableDatabase.rawQuery("SELECT sms_id FROM seen WHERE status='full'", null).use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0)) } }
+    fun deleteBySms(id: Long) = writableDatabase.execSQL("DELETE FROM tx WHERE sms_id=? AND source<>'manual'", arrayOf(id))
+    fun resetFull() = writableDatabase.execSQL("UPDATE seen SET status='ai' WHERE status='full'")
+
     fun markSeen(id: Long, status: String) {
         writableDatabase.insertWithOnConflict("seen", null, ContentValues().apply {
             put("sms_id", id); put("status", status)

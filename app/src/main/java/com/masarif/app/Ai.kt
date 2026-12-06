@@ -74,11 +74,20 @@ Return one item per message, using its number as i."""
     class AiError(msg: String, val code: Int = 0) : Exception(msg)
 
     /** Returns parsed result per index in [batch]. */
-    fun parse(provider: String, apiKey: String, batch: List<Sms>, geminiModel: String = GEMINI_MODEL): Map<Int, Parsed> {
+    private val FULL = """You are the accounting engine of a personal expense tracker. You read bank, card and wallet SMS (Arabic or English, Saudi and Egyptian). For each numbered message return type, amount, currency, merchant, category, conf (0-100 confidence).
+LEDGER RULES:
+- "expense": money really left the user to a third party: purchase, card authorization, bill, fee, ATM cash withdrawal, outgoing transfer to another person or business.
+- "income": only salary or a genuine external credit (someone else paid the user). Category راتب for salary.
+- "transfer": money moved between the user's OWN accounts. This includes: top-ups/adding money to a wallet (Barq, STC Pay, any wallet), transfers to the user's own account or wallet, credit-card bill payments and repayments (including a credit card message saying "Credited" or a payment received on a card, or the bank debit that pays a card), and standing orders between own accounts. These are never income and never expense, because the real spending is already counted from the card's own purchase messages.
+- "refund": a purchase was refunded/reversed.
+- "ignore": OTP/codes, ads, balance-only notices, declined/failed/pending, and reminders that something WILL be charged later (Tabby/Tamara installment notices).
+The amount is only the transaction amount, never the balance, available limit or credit limit. If a purchase is in a foreign currency, use the currency stated for that amount. EGP = Egyptian pounds, SAR = riyals. Merchant: short clean name (empty if none). Return one item per message, using its number as i."""
+
+    fun parse(provider: String, apiKey: String, batch: List<Sms>, geminiModel: String = GEMINI_MODEL, full: Boolean = false): Map<Int, Parsed> {
         val text = buildString {
             batch.forEachIndexed { i, s -> append(i).append(". [").append(s.sender).append("] ").append(s.body.take(400).replace('\n', ' ')).append('\n') }
         }
-        return if (provider == "gemini") parseGemini(apiKey, text, batch.size, geminiModel) else parseClaude(apiKey, text, batch.size)
+        return if (provider == "gemini") parseGemini(apiKey, text, batch.size, geminiModel, if (full) FULL else SYSTEM) else parseClaude(apiKey, text, batch.size)
     }
 
     private fun toParsed(items: JSONArray, n: Int): Map<Int, Parsed> {
@@ -93,6 +102,7 @@ Return one item per message, using its number as i."""
                 currency = o.optString("currency").uppercase(),
                 merchant = o.optString("merchant").trim(),
                 category = o.optString("category").ifBlank { "أخرى" },
+                conf = o.optInt("conf", 85).coerceIn(0, 100),
             )
         }
         return out
@@ -120,18 +130,18 @@ Return one item per message, using its number as i."""
         fun t(x: String) = JSONObject().put("type", x)
         val item = JSONObject().put("type", "OBJECT").put("properties", JSONObject()
             .put("i", t("INTEGER"))
-            .put("type", t("STRING").put("enum", JSONArray(listOf("expense", "income", "refund", "ignore"))))
-            .put("amount", t("NUMBER")).put("currency", t("STRING")).put("merchant", t("STRING"))
-            .put("category", t("STRING").put("enum", JSONArray(CATEGORIES))))
+            .put("type", t("STRING").put("enum", JSONArray(listOf("expense", "income", "refund", "transfer", "ignore"))))
+            .put("amount", t("NUMBER")).put("currency", t("STRING")).put("merchant", t("STRING")).put("conf", t("INTEGER"))
+            .put("category", t("STRING").put("enum", JSONArray(CATEGORIES + INCOME_CATEGORIES))))
             .put("required", JSONArray(listOf("i", "type", "amount", "currency", "merchant", "category")))
         return JSONObject().put("type", "OBJECT")
             .put("properties", JSONObject().put("items", JSONObject().put("type", "ARRAY").put("items", item)))
             .put("required", JSONArray(listOf("items")))
     }
 
-    private fun parseGemini(apiKey: String, text: String, n: Int, model: String): Map<Int, Parsed> {
+    private fun parseGemini(apiKey: String, text: String, n: Int, model: String, system: String = SYSTEM): Map<Int, Parsed> {
         val req = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM))))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", text)))))
             .put("generationConfig", JSONObject()
                 .put("temperature", 0)

@@ -33,7 +33,7 @@ object Sync {
         return p.copy(conf = c, review = c < 70)
     }
 
-    private fun withMeta(p: Parsed, sms: Sms): Parsed =
+    internal fun withMeta(p: Parsed, sms: Sms): Parsed =
         Rules.meta(sms.sender, sms.body).let {
             // AI sometimes leaves the currency empty: Egyptian banks mean EGP, everything else SAR.
             val cur = p.currency.ifBlank { if (Rules.isEgyptBank(it.bank)) "EGP" else "SAR" }
@@ -76,7 +76,7 @@ object Sync {
                 }
                 else -> {
                     val p = Rules.parse(sms.body, sms.sender)
-                    if (p != null) { db.save(sms, withMeta(p, sms), "rule"); byRules++ } else forAi.add(sms)
+                    if (p != null && !(prefs.fullAi && prefs.useAi && prefs.activeKey.isNotBlank())) { db.save(sms, withMeta(p, sms), "rule"); byRules++ } else forAi.add(sms)
                 }
             }
         }
@@ -89,7 +89,7 @@ object Sync {
             } else {
                 for (chunk in forAi.chunked(BATCH)) {
                     try {
-                        val res = Ai.parse(prefs.provider, prefs.activeKey, chunk, prefs.geminiModel)
+                        val res = Ai.parse(prefs.provider, prefs.activeKey, chunk, prefs.geminiModel, prefs.fullAi)
                         chunk.forEachIndexed { i, sms ->
                             res[i]?.let { db.save(sms, withMeta(scored(it, sms), sms), "ai"); byAi++ }
                         }

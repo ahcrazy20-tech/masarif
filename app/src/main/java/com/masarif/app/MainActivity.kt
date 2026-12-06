@@ -332,6 +332,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
                 upd = try { "اترجّع ${Export.restore(ctx, uri)} عملية" } catch (e: Exception) { "فشل الاسترجاع: ${e.message}" }
             }
         }
+        FullAiCard(prefs)
         var showAudit by remember { mutableStateOf(false) }
         if (showAudit) AuditDialog { showAudit = false }
         Button(onClick = { showAudit = true }, Modifier.fillMaxWidth()) { Text("🔎 مراجعة الحسابات (إيه محسوب وإيه مستبعد)") }

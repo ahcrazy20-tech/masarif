@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /** Builds a small aggregate summary (no raw messages) for the on-demand deep analysis. */
 object Analysis {
-    fun summary(db: Db, egypt: Boolean): String {
+    fun summary(db: Db, egypt: Boolean, topN: Int = 8): String {
         val months = JSONArray()
         for (off in 0 downTo -3) {
             val (f, t) = monthRange(off)
@@ -25,7 +25,7 @@ object Analysis {
             o.put("by_category", cats)
             val merchants = JSONArray()
             sp.filter { it.type == "expense" && it.merchant.isNotBlank() }.groupBy { it.merchant.lowercase() }
-                .entries.sortedByDescending { e -> e.value.sumOf { it.amount } }.take(8).forEach { e ->
+                .entries.sortedByDescending { e -> e.value.sumOf { it.amount } }.take(topN).forEach { e ->
                     merchants.put(JSONObject().put("name", e.value.first().merchant).put("total", r(e.value.sumOf { it.amount })).put("count", e.value.size))
                 }
             o.put("top_merchants", merchants)

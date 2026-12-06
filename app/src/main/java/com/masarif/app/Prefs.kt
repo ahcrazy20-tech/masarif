@@ -19,6 +19,9 @@ class Prefs(ctx: Context) {
     var geminiModel: String
         get() = p.getString("gemini_model", Ai.GEMINI_MODEL) ?: Ai.GEMINI_MODEL
         set(v) = p.edit().putString("gemini_model", v.trim().ifBlank { Ai.GEMINI_MODEL }).apply()
+    var lock: Boolean
+        get() = p.getBoolean("lock", false)
+        set(v) = p.edit().putBoolean("lock", v).apply()
     var useAi: Boolean
         get() = p.getBoolean("use_ai", true)
         set(v) = p.edit().putBoolean("use_ai", v).apply()

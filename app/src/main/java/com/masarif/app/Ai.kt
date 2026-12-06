@@ -43,11 +43,15 @@ Return one item per message, using its number as i."""
 
     private const val ANALYSIS_PROMPT = "أنت محلل مصاريف شخصية. هتاخد ملخص أرقام (مش رسايل). رد بالعامية المصرية وباختصار (أقل من 250 كلمة): ١) أهم ٣ ملاحظات ومقارنة بالشهور اللي فاتت ٢) أي حاجة غريبة أو مرتفعة ٣) ٣ نصايح عملية للتوفير بأرقام. متخترعش أرقام مش في البيانات."
 
+    private const val ASK_PROMPT = "أنت مساعد مصاريف شخصية. هتاخد سؤال وبيانات مجمّعة (JSON لشهور وفئات وتجار وبنوك). جاوب بالعامية المصرية وباختصار وبأرقام من البيانات بس. لو الإجابة مش في البيانات قول إنك مش متأكد، ومتخترعش أرقام."
+    fun ask(provider: String, apiKey: String, summary: String, question: String) =
+        analyze(provider, apiKey, "السؤال: $question\nالبيانات: $summary", ASK_PROMPT)
+
     /** On-demand only: sends a compact aggregate to a stronger model and returns the plain-text insights. */
-    fun analyze(provider: String, apiKey: String, summary: String): String {
+    fun analyze(provider: String, apiKey: String, summary: String, system: String = ANALYSIS_PROMPT): String {
         if (provider == "gemini") {
             val req = JSONObject()
-                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", ANALYSIS_PROMPT))))
+                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
                 .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", summary)))))
             var last: AiError? = null
             for (m in listOf("gemini-3.5-flash", GEMINI_FALLBACK)) {
@@ -59,7 +63,7 @@ Return one item per message, using its number as i."""
             }
             throw last ?: AiError("Gemini مش متاح")
         }
-        val req = JSONObject().put("model", "claude-opus-5-5").put("max_tokens", 2000).put("system", ANALYSIS_PROMPT)
+        val req = JSONObject().put("model", "claude-opus-5-5").put("max_tokens", 2000).put("system", system)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", summary)))
         val resp = post("https://api.anthropic.com/v1/messages", mapOf("x-api-key" to apiKey, "anthropic-version" to "2023-06-01"), req, "Claude")
         val c = resp.getJSONArray("content")

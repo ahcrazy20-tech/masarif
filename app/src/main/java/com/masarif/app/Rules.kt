@@ -49,6 +49,19 @@ object Rules {
     private val installmentNotice = Regex("(دفعة مقسمة|مقسمة إلى|مقسّمة|تأكيد دفعة|split (in|into) \\d|pay in \\d|in \\d+ (installments|payments))", RegexOption.IGNORE_CASE)
     fun isBnplNotice(sender: String, body: String) = bnplSender.containsMatchIn(sender) || installmentNotice.containsMatchIn(body)
 
+    /** Amount + store from a BNPL notice, e.g. "المتجر: Aldo Online ... الطلب: SAR 285.00". */
+    fun bnplInfo(body: String): Pair<String, Double>? {
+        val b = clean(body)
+        val m = amountCurFirst.find(b) ?: amountNumFirst.find(b) ?: return null
+        val n = (if (m.groupValues[1].firstOrNull()?.isDigit() == true) m.groupValues[1] else m.groupValues[2]).replace(",", "").toDoubleOrNull() ?: return null
+        val store = Regex("(?:المتجر|store|merchant)\\s*[:：]\\s*([^\\n]{2,40})", RegexOption.IGNORE_CASE).find(b)?.groupValues?.get(1)?.trim()
+            ?: (latinMerchantRx.find(b) ?: merchantRx.find(b))?.groupValues?.get(1)?.trim() ?: ""
+        return store to n
+    }
+
+    private val egyptBanks = setOf("CIB", "البنك الأهلي المصري", "بنك مصر")
+    fun isEgyptBank(bank: String) = bank in egyptBanks
+
     data class Meta(val bank: String, val card: String, val method: String)
 
     private val banks = listOf(
@@ -133,7 +146,13 @@ object Rules {
             m2 != null -> m2.groupValues[2] to m2.groupValues[1]
             else -> return null
         }
-        val amount = num.replace(",", "").toDoubleOrNull() ?: return null
+        var amount = num.replace(",", "").toDoubleOrNull() ?: return null
+        var curTok = cur
+        // Foreign purchase: "USD 10.00 ... SAR 37.50" -> count what actually left the account (SAR/EGP).
+        val pairs = amountCurFirst.findAll(body).map { it.groupValues[2] to it.groupValues[1] } + amountNumFirst.findAll(body).map { it.groupValues[1] to it.groupValues[2] }
+        pairs.firstOrNull { currencyCode(it.second) == "SAR" || currencyCode(it.second) == "EGP" }?.let { (n, c) ->
+            if (currencyCode(curTok) != "SAR" && currencyCode(curTok) != "EGP") { n.replace(",", "").toDoubleOrNull()?.let { amount = it; curTok = c } }
+        }
         if (amount <= 0) return null
 
         val merchant = (latinMerchantRx.find(body) ?: merchantRx.find(body))?.groupValues?.get(1)?.trim()?.trimEnd('-', '.', ' ').orEmpty()
@@ -142,7 +161,7 @@ object Rules {
         return Parsed(
             type = if (refund) "refund" else if (exp) "expense" else "income",
             amount = amount,
-            currency = currencyCode(cur),
+            currency = currencyCode(curTok),
             merchant = merchant,
             category = guessCategory(merchant, body),
             review = distinctAmounts(body) > 1,

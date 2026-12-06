@@ -3,7 +3,9 @@ package com.masarif.app
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,7 +45,33 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+    var unlocked by mutableStateOf(false)
+
+    override fun onStart() {
+        super.onStart()
+        if (Prefs(this).lock && !unlocked) promptUnlock() else unlocked = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (Prefs(this).lock) unlocked = false
+    }
+
+    fun promptUnlock() {
+        val cb = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { unlocked = true }
+            override fun onAuthenticationError(code: Int, msg: CharSequence) {
+                // No fingerprint set up on this phone: don't lock the owner out.
+                if (code == BiometricPrompt.ERROR_NO_BIOMETRICS || code == BiometricPrompt.ERROR_HW_NOT_PRESENT || code == BiometricPrompt.ERROR_HW_UNAVAILABLE) unlocked = true
+            }
+        }
+        BiometricPrompt(this, androidx.core.content.ContextCompat.getMainExecutor(this), cb).authenticate(
+            BiometricPrompt.PromptInfo.Builder().setTitle("مصاريفي").setSubtitle("افتح بالبصمة")
+                .setNegativeButtonText("إلغاء").setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK).build()
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -55,7 +83,15 @@ class MainActivity : ComponentActivity() {
                 ) else lightColorScheme(
                     primary = Color(0xFF0B6E4F), background = Color(0xFFFFFBFF), surface = Color(0xFFFFFBFF),
                     surfaceVariant = Color(0xFFE6EFEA), secondaryContainer = Color(0xFFCDEBDD)
-                )) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App() } }
+                )) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        if (unlocked) App() else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("🔒 مصاريفي", style = MaterialTheme.typography.headlineMedium)
+                            Spacer(Modifier.height(16.dp))
+                            Button(onClick = { promptUnlock() }) { Text("افتح بالبصمة") }
+                        }
+                    }
+                }
             }
         }
     }
@@ -108,7 +144,9 @@ fun App() {
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("💰") }, label = { Text("مصاريفي") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("⚙️") }, label = { Text("الإعدادات") })
+                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("📊") }, label = { Text("تحليلات") })
+                NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Text("🎯") }, label = { Text("ميزانيات") })
+                NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Text("⚙️") }, label = { Text("الإعدادات") })
             }
         }
     ) { pad ->
@@ -120,20 +158,29 @@ fun App() {
                     Text("الرسايل بتفضل على موبايلك. أكواد التحقق والرسايل الشخصية مش بتتبعت لأي حد.", style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(16.dp))
                     Button(onClick = {
-                        permLauncher.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS))
+                        permLauncher.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.POST_NOTIFICATIONS))
                     }) { Text("اسمح بقراءة الرسايل") }
                 }
             } else if (tab == 0) {
                 HomeScreen(txs, monthOffset, { monthOffset = it }, syncing, status, onSync = { Sync.enqueue(ctx) }) { tx, action ->
                     activity.lifecycleScope.launch(Dispatchers.IO) {
                         when (action) {
-                            is TxAction.Category -> db.setCategory(tx, action.cat)
-                            TxAction.Delete -> db.delete(tx)
-                            TxAction.Confirm -> db.confirm(tx)
+                            is TxAction.Category -> db.setCategory(tx!!, action.cat)
+                            TxAction.Delete -> db.delete(tx!!)
+                            TxAction.Confirm -> db.confirm(tx!!)
+                            TxAction.Block -> db.block(tx!!)
+                            is TxAction.Edit -> db.updateTx(tx!!, action.merchant, action.amount)
+                            is TxAction.Split -> db.split(tx!!, action.amount, action.cat)
+                            is TxAction.Add -> db.addManual(System.currentTimeMillis(), action.merchant, action.amount, if (action.egypt) "EGP" else "SAR", action.cat)
+                            TxAction.OpenEdit -> {}
                         }
                         withContext(Dispatchers.Main) { refreshKey++ }
                     }
                 }
+            } else if (tab == 1) {
+                InsightsScreen()
+            } else if (tab == 2) {
+                BudgetScreen()
             } else {
                 SettingsScreen(prefs, syncing, onSync = { Sync.enqueue(ctx) })
             }
@@ -145,16 +192,25 @@ sealed class TxAction {
     data class Category(val cat: String) : TxAction()
     data object Delete : TxAction()
     data object Confirm : TxAction()
+    data object Block : TxAction()
+    data object OpenEdit : TxAction()
+    data class Edit(val merchant: String, val amount: Double) : TxAction()
+    data class Split(val amount: Double, val cat: String) : TxAction()
+    data class Add(val merchant: String, val amount: Double, val cat: String, val egypt: Boolean) : TxAction()
 }
 
 @Composable
 fun HomeScreen(
     allTxs: List<Tx>, monthOffset: Int, setMonth: (Int) -> Unit, syncing: Boolean, status: String,
-    onSync: () -> Unit, onAction: (Tx, TxAction) -> Unit,
+    onSync: () -> Unit, onAction: (Tx?, TxAction) -> Unit,
 ) {
     var selected by remember { mutableStateOf<Tx?>(null) }
     var egypt by remember { mutableStateOf(false) }
     var src by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var onlyReview by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Tx?>(null) }
     // Egypt (EGP) is kept completely apart from the Saudi/other currencies.
     val regionTxs = allTxs.filter { (it.currency == "EGP") == egypt }
     val sources = regionTxs.map { srcKey(it) }.distinct().sorted()
@@ -184,7 +240,11 @@ fun HomeScreen(
                 FilterChip(selected = src.isEmpty(), onClick = { src = "" }, label = { Text("كل المصادر") })
                 sources.forEach { s -> FilterChip(selected = src == s, onClick = { src = s }, label = { Text(s) }) }
             }
-            if (needReview > 0) Text("⚠️ $needReview عملية محتاجة مراجعة", color = Color(0xFF9A6700), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (needReview > 0) FilterChip(selected = onlyReview, onClick = { onlyReview = !onlyReview }, label = { Text("⚠️ للمراجعة ($needReview)") })
+                AssistChip(onClick = { adding = true }, label = { Text("➕ مصروف يدوي") })
+            }
+            OutlinedTextField(query, { query = it }, placeholder = { Text("🔍 دوّر: تاجر، فئة، بنك...") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         }
         item {
             Card(Modifier.fillMaxWidth().padding(vertical = 8.dp).animateContentSize(), shape = RoundedCornerShape(24.dp)) {
@@ -246,11 +306,17 @@ fun HomeScreen(
             }
         }
         item { Text("العمليات", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)) }
-        if (txs.isEmpty()) item { Text("مفيش عمليات في الشهر ده لسه.") }
-        items(txs, key = { it.id }) { tx -> TxRow(tx) { selected = tx } }
+        val shown = txs.filter { t -> (!onlyReview || t.review) && (query.isBlank() || listOf(t.merchant, t.category, t.bank, t.body, t.card).any { it.contains(query.trim(), ignoreCase = true) }) }
+        if (shown.isEmpty()) item { Text("مفيش عمليات هنا.") }
+        items(shown, key = { it.id }) { tx -> TxRow(tx) { selected = tx } }
     }
 
-    selected?.let { tx -> TxDialog(tx, onDismiss = { selected = null }) { a -> onAction(tx, a); selected = null } }
+    selected?.let { tx -> TxDialog(tx, onDismiss = { selected = null }) { a ->
+        if (a == TxAction.OpenEdit) editing = tx else onAction(tx, a)
+        selected = null
+    } }
+    editing?.let { tx -> EditDialog(tx, { editing = null }, { m, a -> onAction(tx, TxAction.Edit(m, a)); editing = null }, { a, c -> onAction(tx, TxAction.Split(a, c)); editing = null }) }
+    if (adding) ManualDialog(egypt, { adding = false }) { m, a, c -> onAction(null, TxAction.Add(m, a, c, egypt)); adding = false }
 }
 
 private val dateFmt = SimpleDateFormat("d MMM، h:mm a", Locale("ar"))
@@ -292,7 +358,13 @@ fun TxDialog(tx: Tx, onDismiss: () -> Unit, onAction: (TxAction) -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = { if (tx.review) onAction(TxAction.Confirm) else onDismiss() }) { Text(if (tx.review) "صح ✓" else "تمام") } },
-        dismissButton = { TextButton(onClick = { onAction(TxAction.Delete) }) { Text("امسح العملية", color = Color(0xFFB3261E)) } },
+        dismissButton = {
+            Column {
+                TextButton(onClick = { onAction(TxAction.OpenEdit) }) { Text("✏️ تعديل / تقسيم") }
+                TextButton(onClick = { onAction(TxAction.Delete) }) { Text("امسح العملية", color = Color(0xFFB3261E)) }
+                if (tx.merchant.isNotBlank()) TextButton(onClick = { onAction(TxAction.Block) }) { Text("امسح وتجاهل التاجر ده دايمًا", color = Color(0xFFB3261E)) }
+            }
+        },
     )
 }
 
@@ -364,6 +436,19 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             }
         }, enabled = !busy) { Text("دوّر على تحديث وسطّبه") }
         Text(upd, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+        var lock by remember { mutableStateOf(prefs.lock) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("🔒 قفل التطبيق بالبصمة", Modifier.weight(1f))
+            Switch(checked = lock, onCheckedChange = { lock = it; prefs.lock = it })
+        }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) scope.launch(Dispatchers.IO) {
+                upd = try { "اترجّع ${Export.restore(ctx, uri)} عملية" } catch (e: Exception) { "فشل الاسترجاع: ${e.message}" }
+            }
+        }
+        OutlinedButton(onClick = { scope.launch(Dispatchers.IO) { Export.csv(ctx, Db.get(ctx).all()) } }) { Text("📤 صدّر Excel/CSV") }
+        OutlinedButton(onClick = { scope.launch(Dispatchers.IO) { val d = Db.get(ctx); Export.backup(ctx, d.all(), d.budgets()) } }) { Text("💾 نسخة احتياطية") }
+        OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("♻️ استرجع نسخة احتياطية") }
         OutlinedButton(onClick = {
             Db.get(ctx).resetParsed(); onSync()
         }, enabled = !syncing) { Text("امسح وأعد قراءة كل الرسايل من الأول") }

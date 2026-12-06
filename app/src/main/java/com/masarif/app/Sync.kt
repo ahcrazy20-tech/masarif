@@ -29,7 +29,11 @@ object Sync {
     }
 
     private fun withMeta(p: Parsed, sms: Sms): Parsed =
-        Rules.meta(sms.sender, sms.body).let { p.copy(bank = it.bank, card = it.card, method = it.method) }
+        Rules.meta(sms.sender, sms.body).let {
+            // AI sometimes leaves the currency empty: Egyptian banks mean EGP, everything else SAR.
+            val cur = p.currency.ifBlank { if (Rules.isEgyptBank(it.bank)) "EGP" else "SAR" }
+            p.copy(bank = it.bank, card = it.card, method = it.method, currency = cur)
+        }
 
     fun readInbox(ctx: Context, since: Long): List<Sms> {
         val out = ArrayList<Sms>()
@@ -56,7 +60,12 @@ object Sync {
         for (raw in fresh) {
             val sms = raw.copy(body = Rules.normalize(raw.body))
             when {
-                Rules.isPersonalSender(sms.sender) || Rules.isOtp(sms.body) || Rules.isBnplNotice(sms.sender, sms.body) || !Rules.mentionsMoney(sms.body) -> {
+                Rules.isBnplNotice(sms.sender, sms.body) && !Rules.isOtp(sms.body) -> {
+                    // Planned instalments: remember them for the tracker, never count them.
+                    Rules.bnplInfo(sms.body)?.let { (store, amt) -> db.saveBnpl(sms.id, sms.date, store, amt, if (Regex("EGP|جنيه").containsMatchIn(sms.body)) "EGP" else "SAR", sms.body.take(120)) }
+                    db.markSeen(sms.id, "ignored"); skipped++
+                }
+                Rules.isPersonalSender(sms.sender) || Rules.isOtp(sms.body) || !Rules.mentionsMoney(sms.body) -> {
                     db.markSeen(sms.id, "ignored"); skipped++
                 }
                 else -> {
@@ -86,6 +95,7 @@ object Sync {
         }
         val status = "جديد: ${fresh.size} • بالقواعد: $byRules • بالـ AI: $byAi • متجاهَل: $skipped" + (err?.let { "\n⚠️ $it" } ?: "")
         prefs.lastStatus = status
+        try { Budgets.checkAndNotify(ctx); Widget.refresh(ctx) } catch (_: Exception) {}
         return status
     }
 }

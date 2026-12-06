@@ -6,7 +6,7 @@ object Rules {
         "(otp|one[ -]?time|verification|verify|passcode|password|\\bpin\\b|\\bcode\\b|كود|رمز|كلمة (ال)?(سر|مرور)|الرقم السري|رقم سري|التحقق|تفعيل)",
         RegexOption.IGNORE_CASE
     )
-    private val standaloneCode = Regex("(?<![*xX\\d.,])\\d{4,8}(?![\\d.,])")
+    private val standaloneCode = Regex("(?<![*xX\\d]|\\d[.,])\\d{4,8}(?!\\d|[.,]\\d)")
 
     private const val CUR = "EGP|LE|L\\.E|جنيه|جنية|جم|ج\\.م|SAR|SR|ريال|ر\\.س|USD|US\\$|\\$|AED|درهم|KWD|EUR|€"
     private const val NUM = "\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?"

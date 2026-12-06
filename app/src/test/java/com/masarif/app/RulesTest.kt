@@ -46,4 +46,16 @@ class RulesTest {
         assertEquals("الإمارات دبي الوطني", Rules.meta("ENBD", "Your card XX1234 was used").bank)
         assertEquals("", Rules.meta("12345", "hello").bank)
     }
+
+    @Test fun foreignPurchase_countsLocalCurrency() {
+        val p = Rules.parse("Purchase USD 10.00 at Amazon. Amount deducted SAR 37.50 from card ending 1234")
+        assertNotNull(p); assertEquals(37.5, p!!.amount, 0.001); assertEquals("SAR", p.currency)
+    }
+    @Test fun bnplInfo_readsStoreAndAmount() {
+        val r = Rules.bnplInfo("تأكيد دفعة مقسمة إلى 3\nالمتجر: Aldo Online - Alothaim Life\nالطلب: SAR 285.00")
+        assertNotNull(r); assertEquals(285.0, r!!.second, 0.001); assertTrue(r.first.startsWith("Aldo"))
+    }
+    @Test fun noCurrencyNoExpense() {
+        assertFalse(Rules.mentionsMoney("Your parcel 123456 is out for delivery"))
+    }
 }

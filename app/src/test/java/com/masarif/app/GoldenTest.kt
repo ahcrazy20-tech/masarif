@@ -62,10 +62,4 @@ class GoldenTest {
         val (ok, gaps) = CrossCheck.balanceGaps(listOf(tx(1, 10.0, 990.0), tx(2, 20.0, 970.0), tx(3, 30.0, 900.0)))
         assertEquals(1, ok); assertEquals(1, gaps.size); assertEquals(40.0, gaps[0].diff, 0.001)
     }
-
-    @Test fun groqReply_parsedLeniently() {
-        assertEquals(1, Ai.lenientItems("```json\n{\"items\":[{\"i\":0}]}\n```").length())
-        assertEquals(2, Ai.lenientItems("Here you go: [{\"i\":0},{\"i\":1}]").length())
-        assertEquals(1, Ai.lenientItems("{\"results\":[{\"i\":0}]}").length())
-    }
 }

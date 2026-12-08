@@ -104,14 +104,37 @@ The amount is only the transaction amount, never the balance, available limit or
         return if (provider == "gemini") parseGemini(apiKey, text, batch.size, geminiModel, withExamples(if (full) FULL else SYSTEM, examples)) else parseClaude(apiKey, text, batch.size)
     }
 
+    private class BadJson : Exception()
+
+    /** Pulls the items array out of a reply that may have code fences, prose around it, or be a bare array. */
+    internal fun lenientItems(raw: String): JSONArray {
+        val t = raw.replace(Regex("```(?:json)?", RegexOption.IGNORE_CASE), "").trim()
+        val o = t.indexOf('{'); val a = t.indexOf('[')
+        if (a >= 0 && (o < 0 || a < o)) return JSONArray(t.substring(a, t.lastIndexOf(']') + 1))
+        val obj = JSONObject(t.substring(o, t.lastIndexOf('}') + 1))
+        obj.optJSONArray("items")?.let { return it }
+        obj.keys().forEach { k -> obj.optJSONArray(k)?.let { return it } }
+        throw org.json.JSONException("no items")
+    }
+
+    /** If Groq's JSON is broken, retry the batch in halves (smaller answers come back clean far more often). */
+    fun parseGroq(apiKey: String, batch: List<Sms>, model: String = GROQ_MODEL, examples: String = ""): Map<Int, Parsed> = try {
+        groqOnce(apiKey, batch, model, examples)
+    } catch (e: BadJson) {
+        if (batch.size <= 3) throw AiError("رد Groq مش JSON سليم")
+        val half = batch.size / 2
+        val a = parseGroq(apiKey, batch.subList(0, half), model, examples)
+        val b = parseGroq(apiKey, batch.subList(half, batch.size), model, examples)
+        a + b.mapKeys { it.key + half }
+    }
+
     /** Second opinion from Groq with the same ledger rules. Paced and retried for the free tier. */
-    fun parseGroq(apiKey: String, batch: List<Sms>, model: String = GROQ_MODEL, examples: String = ""): Map<Int, Parsed> {
+    private fun groqOnce(apiKey: String, batch: List<Sms>, model: String, examples: String): Map<Int, Parsed> {
         val today = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_YEAR)
         if (groqPausedDay == today) throw AiError("Groq خلّص حد اليوم المجاني", 429)
         val system = withExamples(FULL, examples) + "\nReply with JSON only, exactly: {\"items\":[{\"i\":0,\"type\":\"expense\",\"amount\":0,\"currency\":\"SAR\",\"merchant\":\"\",\"category\":\"\",\"conf\":90}]}. type is one of expense, income, refund, transfer, ignore. category is one of: " +
             (CATEGORIES + INCOME_CATEGORIES).joinToString(", ")
-        fun req(m: String) = JSONObject().put("model", m).put("temperature", 0).put("max_tokens", 300 + batch.size * 70)
-            .put("response_format", JSONObject().put("type", "json_object"))
+        fun req(m: String) = JSONObject().put("model", m).put("temperature", 0).put("max_tokens", 400 + batch.size * 100)
             .put("messages", JSONArray()
                 .put(JSONObject().put("role", "system").put("content", system))
                 .put(JSONObject().put("role", "user").put("content", batchText(batch))))
@@ -128,13 +151,14 @@ The amount is only the transaction amount, never the balance, available limit or
                     val r = post("https://api.groq.com/openai/v1/chat/completions", mapOf("authorization" to "Bearer $apiKey"), req(m), "Groq")
                     val out = r.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
                         ?: throw AiError("رد فاضي من Groq")
-                    return toParsed(JSONObject(out.substring(out.indexOf('{'), out.lastIndexOf('}') + 1)).getJSONArray("items"), batch.size)
+                    return try { toParsed(lenientItems(out), batch.size) } catch (_: Exception) { throw BadJson() }
                 } catch (e: AiError) {
                     last = e
+                    if (e.code == 400 && "json" in (e.message ?: "").lowercase()) throw BadJson()
                     if (e.code == 429 && Regex("per day|TPD|RPD", RegexOption.IGNORE_CASE).containsMatchIn(e.message ?: "")) { groqPausedDay = today; throw e }
                     if (e.code == 404 || (e.code == 400 && "model" in (e.message ?: ""))) continue@loop
                     if (e.code != 429 && e.code != 503 && e.code != 500 && e.code != 498) throw e
-                } catch (e: org.json.JSONException) { last = AiError("رد Groq مش JSON سليم") }
+                }
             }
         }
         throw last ?: AiError("Groq مش متاح دلوقتي")

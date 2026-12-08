@@ -32,7 +32,7 @@ object FullAi {
     suspend fun run(ctx: Context) = withContext(Dispatchers.IO) {
         val db = Db.get(ctx); val prefs = Prefs(ctx)
         if (prefs.activeKey.isBlank()) { msg = "حط مفتاح الـ AI الأول"; return@withContext }
-        running = true; cancel = false; msg = ""
+        synchronized(this@FullAi) { if (running) return@withContext; running = true }; cancel = false; msg = ""
         try {
             val list = candidates(ctx)
             total = list.size; done = 0
@@ -76,7 +76,7 @@ fun FullAiCard(prefs: Prefs) {
                 if (prefs.groqKey.isNotBlank()) " ومعاه Groq بيراجع كل رسالة: لو اتفقوا تتقبل بثقة عالية، ولو اختلفوا تتعلّم ⚠️ للمراجعة." else " ضيف مفتاح Groq المجاني في الإعدادات علشان موديل تاني يراجع وراه.", style = MaterialTheme.typography.bodySmall)
             if (FullAi.running) {
                 LinearProgressIndicator(progress = { if (FullAi.total == 0) 0f else FullAi.done / FullAi.total.toFloat() }, Modifier.fillMaxWidth())
-                Text("${FullAi.done} / ${FullAi.total}")
+                Text("اتحلل ${FullAi.done} من ${FullAi.total} رسالة")
                 OutlinedButton(onClick = { FullAi.cancel = true }) { Text("إيقاف") }
             } else {
                 est?.let { (n, r) ->

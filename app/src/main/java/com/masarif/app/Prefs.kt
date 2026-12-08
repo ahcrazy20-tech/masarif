@@ -16,6 +16,13 @@ class Prefs(ctx: Context) {
         set(v) = p.edit().putString("provider", v).apply()
     /** Key of the currently selected provider. */
     val activeKey: String get() = if (provider == "gemini") geminiKey else apiKey
+    /** Second, free model (Groq) that cross-checks every Gemini answer. */
+    var groqKey: String
+        get() = p.getString("groq_key", "") ?: ""
+        set(v) = p.edit().putString("groq_key", v.trim()).apply()
+    var groqModel: String
+        get() = p.getString("groq_model", Ai.GROQ_MODEL) ?: Ai.GROQ_MODEL
+        set(v) = p.edit().putString("groq_model", v.trim().ifBlank { Ai.GROQ_MODEL }).apply()
     var geminiModel: String
         get() = p.getString("gemini_model", Ai.GEMINI_MODEL) ?: Ai.GEMINI_MODEL
         set(v) = p.edit().putString("gemini_model", v.trim().ifBlank { Ai.GEMINI_MODEL }).apply()
@@ -38,7 +45,7 @@ class Prefs(ctx: Context) {
         get() = p.getString("period_kind", "month") ?: "month"
         set(v) = p.edit().putString("period_kind", v).apply()
     var fullAi: Boolean
-        get() = p.getBoolean("full_ai", false)
+        get() = p.getBoolean("full_ai", true)
         set(v) = p.edit().putBoolean("full_ai", v).apply()
     var useAi: Boolean
         get() = p.getBoolean("use_ai", true)

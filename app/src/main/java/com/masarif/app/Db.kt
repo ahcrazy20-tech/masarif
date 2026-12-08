@@ -5,7 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 6) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db", null, 7) {
     companion object {
         @Volatile private var inst: Db? = null
         fun get(ctx: Context) = inst ?: synchronized(this) { inst ?: Db(ctx.applicationContext).also { inst = it } }
@@ -21,6 +21,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         // Remembers the category the user chose for a merchant.
         db.execSQL("CREATE TABLE merchant_cat(merchant TEXT PRIMARY KEY, category TEXT)")
         createExtra(db)
+        addV7(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
@@ -28,6 +29,16 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         if (o < 5) createExtra(db)
         if (o < 6) { db.execSQL("ALTER TABLE tx ADD COLUMN conf INTEGER DEFAULT 100"); db.execSQL("CREATE TABLE IF NOT EXISTS alias(name TEXT PRIMARY KEY)") }
         if (o < 3) for (c in listOf("bank", "card", "method")) db.execSQL("ALTER TABLE tx ADD COLUMN $c TEXT DEFAULT ''")
+        if (o < 7) addV7(db)
+    }
+
+    private fun addV7(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE tx ADD COLUMN verdict TEXT DEFAULT ''")
+        db.execSQL("ALTER TABLE tx ADD COLUMN alt TEXT DEFAULT ''")
+        db.execSQL("ALTER TABLE tx ADD COLUMN balance REAL")
+        db.execSQL("CREATE TABLE IF NOT EXISTS correction(sms_id INTEGER PRIMARY KEY, date INTEGER, sender TEXT, body TEXT, answer TEXT)")
+        val bal = db.rawQuery("SELECT id,body FROM tx", null).use { c -> buildList { while (c.moveToNext()) Rules.balance(c.getString(1) ?: "")?.let { add(c.getLong(0) to it) } } }
+        bal.forEach { (id, b) -> db.execSQL("UPDATE tx SET balance=? WHERE id=?", arrayOf(b, id)) }
     }
 
     private fun createExtra(db: SQLiteDatabase) {
@@ -68,6 +79,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
                     put("amount", p.amount); put("currency", p.currency); put("merchant", p.merchant)
                     put("category", cat); put("source", source); put("body", sms.body); put("review", if (p.review) 1 else 0); put("conf", p.conf)
                     put("bank", p.bank); put("card", p.card); put("method", p.method)
+                    put("verdict", p.verdict); put("alt", p.alt); Rules.balance(sms.body)?.let { put("balance", it) }
                 }, SQLiteDatabase.CONFLICT_IGNORE)
                 pairTransfers(db, sms.id)
             }
@@ -191,6 +203,35 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
         buildList { while (c.moveToNext()) add(arrayOf(c.getLong(0).toString(), c.getString(1) ?: "", c.getDouble(2).toString(), c.getString(3) ?: "", c.getString(4) ?: "")) }
     }
 
+    /** "This is wrong": the user's answer replaces the reading and is kept as an example for the AI. */
+    fun correct(tx: Tx, type: String, amount: Double, merchant: String) {
+        writableDatabase.execSQL("UPDATE tx SET type=?, amount=?, merchant=?, review=0, conf=100, verdict='user' WHERE id=?", arrayOf(type, amount, merchant, tx.id))
+        if (type == "transfer" && merchant.isNotBlank()) addAlias(merchant)
+        remember(tx.id)
+    }
+
+    /** Store the current (user-fixed) reading of a transaction as a correction example. */
+    fun remember(txId: Long) {
+        val t = readableDatabase.rawQuery("SELECT sms_id,date,bank,body,type,amount,currency,merchant,category FROM tx WHERE id=? AND source<>'manual'", arrayOf(txId.toString())).use { c ->
+            if (!c.moveToFirst() || c.getString(3).isNullOrBlank()) return
+            ContentValues().apply {
+                put("sms_id", c.getLong(0)); put("date", c.getLong(1)); put("sender", c.getString(2) ?: ""); put("body", c.getString(3))
+                put("answer", org.json.JSONObject().put("type", c.getString(4)).put("amount", c.getDouble(5)).put("currency", c.getString(6))
+                    .put("merchant", c.getString(7)).put("category", c.getString(8)).toString())
+            }
+        }
+        writableDatabase.insertWithOnConflict("correction", null, t, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /** Latest user corrections, as few-shot examples for the AI prompt (kept short to save tokens). */
+    fun correctionExamples(limit: Int = 12): String = readableDatabase.rawQuery("SELECT body,answer FROM correction ORDER BY date DESC LIMIT $limit", null).use { c ->
+        buildString { while (c.moveToNext()) append("- \"").append(c.getString(0).take(220).replace('\n', ' ')).append("\" => ").append(c.getString(1)).append('\n') }
+    }
+
+    fun isUserFixed(smsId: Long): Boolean = readableDatabase.rawQuery("SELECT 1 FROM tx WHERE sms_id=? AND verdict='user'", arrayOf(smsId.toString())).use { it.moveToFirst() }
+
+    fun correctionCount(): Int = readableDatabase.rawQuery("SELECT count(*) FROM correction", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
     fun confirm(tx: Tx) = writableDatabase.execSQL("UPDATE tx SET review=0 WHERE id=?", arrayOf(tx.id))
 
     fun merchantCategory(m: String): String? {
@@ -220,13 +261,14 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "masarif.db",
     fun delete(tx: Tx) = writableDatabase.execSQL("DELETE FROM tx WHERE id=?", arrayOf(tx.id))
 
     fun txBetween(from: Long, to: Long): List<Tx> = readableDatabase.rawQuery(
-        "SELECT id,sms_id,date,type,amount,currency,merchant,category,source,body,review,bank,card,method,conf FROM tx WHERE date>=? AND date<? ORDER BY date DESC",
+        "SELECT id,sms_id,date,type,amount,currency,merchant,category,source,body,review,bank,card,method,conf,verdict,alt,balance FROM tx WHERE date>=? AND date<? ORDER BY date DESC",
         arrayOf(from.toString(), to.toString())
     ).use { c ->
         buildList {
             while (c.moveToNext()) add(
                 Tx(c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3), c.getDouble(4), c.getString(5),
-                    c.getString(6), c.getString(7), c.getString(8), c.getString(9), c.getInt(10) == 1, c.getString(11) ?: "", c.getString(12) ?: "", c.getString(13) ?: "", c.getInt(14))
+                    c.getString(6), c.getString(7), c.getString(8), c.getString(9), c.getInt(10) == 1, c.getString(11) ?: "", c.getString(12) ?: "", c.getString(13) ?: "", c.getInt(14),
+                    c.getString(15) ?: "", c.getString(16) ?: "", if (c.isNull(17)) null else c.getDouble(17))
             )
         }
     }

@@ -264,6 +264,8 @@ fun fmtMoney2(v: Double) = String.format(Locale.US, "%,.2f", v).removeSuffix(".0
 fun ReceiptSheet(tx: Tx, onDismiss: () -> Unit, onAction: (TxAction) -> Unit) {
     var showSms by remember { mutableStateOf(false) }
     var pickCat by remember { mutableStateOf(false) }
+    var wrong by remember { mutableStateOf(false) }
+    if (wrong) WrongDialog(tx, { wrong = false }) { t, a, m -> wrong = false; onAction(TxAction.Correct(t, a, m)) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(tx.category, 64.dp)
@@ -281,13 +283,20 @@ fun ReceiptSheet(tx: Tx, onDismiss: () -> Unit, onAction: (TxAction) -> Unit) {
             row("طريقة الدفع", tx.method)
             row("اتقرت بواسطة", when (tx.source) { "ai" -> "AI"; "manual" -> "يدوي"; else -> "قواعد" })
             if (tx.source != "manual") row("درجة الثقة", "${tx.conf}٪" + if (tx.conf < 70) " ⚠️" else "")
+            row("المراجعة", when (tx.verdict) {
+                "agree" -> "✅ Gemini و Groq متفقين"; "tiebreak" -> "⚖️ اختلفوا والقواعد حسمت"; "disagree" -> "⚠️ الموديلين مختلفين"
+                "single" -> "موديل واحد بس"; "user" -> "✍️ إنت صححتها"; else -> "" })
+            if (tx.alt.isNotBlank() && tx.verdict != "agree") row("الرأي التاني", tx.alt)
             Spacer(Modifier.height(10.dp)); DashedDivider(); Spacer(Modifier.height(10.dp))
             if (tx.review) Button(onClick = { onAction(TxAction.Confirm) }, modifier = Modifier.fillMaxWidth()) { Text("✓ البيانات صح") }
             if (tx.type == "transfer") Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onAction(TxAction.SetType("expense")) }, Modifier.weight(1f)) { Text("ده مصروف") }
                 OutlinedButton(onClick = { onAction(TxAction.SetType("income")) }, Modifier.weight(1f)) { Text("ده دخل") }
             } else OutlinedButton(onClick = { onAction(TxAction.SetType("transfer")) }, Modifier.fillMaxWidth()) { Text("🔁 ده تحويل بين حساباتي") }
-            if (tx.body.isNotBlank() && tx.source != "manual") OutlinedButton(onClick = { onAction(TxAction.Verify) }, Modifier.fillMaxWidth()) { Text("🤖 تحقق بالـ AI") }
+            if (tx.body.isNotBlank() && tx.source != "manual") Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onAction(TxAction.Verify) }, Modifier.weight(1f)) { Text("🤖 تحقق بالـ AI") }
+                OutlinedButton(onClick = { wrong = true }, Modifier.weight(1f)) { Text("❌ ده غلط") }
+            }
             if (tx.type != "transfer") Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { pickCat = !pickCat }, Modifier.weight(1f)) { Text("🏷 الفئة") }
                 OutlinedButton(onClick = { onAction(TxAction.OpenEdit) }, Modifier.weight(1f)) { Text("✏️ تعديل") }
@@ -301,4 +310,30 @@ fun ReceiptSheet(tx: Tx, onDismiss: () -> Unit, onAction: (TxAction) -> Unit) {
             }
         }
     }
+}
+
+/** "This is wrong": the user gives the right reading; it is saved and taught to the AI as an example. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WrongDialog(tx: Tx, onDismiss: () -> Unit, onSave: (String, Double, String) -> Unit) {
+    var type by remember { mutableStateOf(tx.type) }
+    var amount by remember { mutableStateOf(fmtMoney2(tx.amount).replace(",", "")) }
+    var merchant by remember { mutableStateOf(tx.merchant) }
+    AlertDialog(onDismissRequest = onDismiss,
+        title = { Text("إيه الصح؟") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("تصحيحك بيتحفظ والـ AI بيتعلم منه في الرسايل الشبهها.", style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("expense" to "مصروف", "income" to "دخل", "refund" to "مرتجع", "transfer" to "تحويل لحسابي").forEach { (k, l) ->
+                        FilterChip(selected = type == k, onClick = { type = k }, label = { Text(l) })
+                    }
+                }
+                OutlinedTextField(amount, { amount = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("المبلغ") }, singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal))
+                OutlinedTextField(merchant, { merchant = it }, label = { Text("التاجر / الجهة") }, singleLine = true)
+            }
+        },
+        confirmButton = { TextButton(enabled = amount.toDoubleOrNull() != null, onClick = { onSave(type, amount.toDouble(), merchant.trim()) }) { Text("احفظ التصحيح") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } })
 }

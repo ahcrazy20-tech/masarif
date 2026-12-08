@@ -31,6 +31,27 @@ fun AuditDialog(onDismiss: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 PeriodBar()
                 if (txs.isEmpty()) Text("مفيش عمليات في الفترة دي")
+                val ai = txs.filter { it.verdict.isNotBlank() }
+                if (ai.isNotEmpty()) {
+                    val by = ai.groupingBy { it.verdict }.eachCount()
+                    val checked = (by["agree"] ?: 0) + (by["tiebreak"] ?: 0) + (by["disagree"] ?: 0)
+                    Text("🤝 مقارنة Gemini و Groq", fontWeight = FontWeight.Bold)
+                    if (checked > 0) Text("نسبة الاتفاق: ${(by["agree"] ?: 0) * 100 / checked}٪ من $checked رسالة اتراجعت بالموديلين")
+                    Text("✅ متفقين: ${by["agree"] ?: 0} • ⚖️ القواعد حسمت: ${by["tiebreak"] ?: 0} • ⚠️ مختلفين: ${by["disagree"] ?: 0}")
+                    Text("موديل واحد بس: ${by["single"] ?: 0} • ✍️ صححتها بنفسك: ${by["user"] ?: 0}", style = MaterialTheme.typography.bodySmall)
+                    ai.filter { it.verdict == "disagree" && it.review }.take(15).forEach {
+                        Text("  ⚠️ ${m(it.amount)} ${it.currency} • ${it.merchant.ifBlank { "؟" }} • ${fmt.format(it.date)} • التاني قال: ${it.alt}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                val (okBal, gaps) = CrossCheck.balanceGaps(txs)
+                if (okBal + gaps.size > 0) {
+                    Text("🧮 مطابقة الرصيد من رسايل البنك", fontWeight = FontWeight.Bold)
+                    Text("✅ مطابق: $okBal • ❓ فيه فرق: ${gaps.size}")
+                    if (gaps.isNotEmpty()) Text("الفرق معناه غالبًا عملية ناقصة أو مبلغ اتقرا غلط (أو رسوم من غير رسالة).", style = MaterialTheme.typography.bodySmall)
+                    gaps.sortedByDescending { kotlin.math.abs(it.diff) }.take(15).forEach {
+                        Text("  ${it.account.ifBlank { "؟" }} • ${fmt.format(it.before.date)} → ${fmt.format(it.after.date)} • فرق ${m(it.diff)} ${it.currency}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 txs.groupBy { it.currency }.forEach { (cur, list) ->
                     val exp = list.filter { it.type == "expense" }; val ref = list.filter { it.type == "refund" }
                     val inc = list.filter { it.type == "income" }; val tr = list.filter { it.type == "transfer" }

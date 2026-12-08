@@ -12,6 +12,14 @@ import java.net.URL
 object Ai {
     const val CLAUDE_MODEL = "claude-haiku-5-5"
     const val GEMINI_MODEL = "gemini-3.5-flash-lite"
+    /** Free second opinion on Groq (OpenAI-compatible). Fallback if it is retired. */
+    const val GROQ_MODEL = "llama-3.3-70b-versatile"
+    private const val GROQ_FALLBACK = "openai/gpt-oss-120b"
+    /** Free tier allows ~12K tokens/min: one ~4K-token batch every 20s stays under it. */
+    private const val GROQ_GAP_MS = 20_000L
+    @Volatile private var lastGroq = 0L
+    /** Set when Groq hit its daily quota; cross-checking pauses until the next day. */
+    @Volatile var groqPausedDay = -1
     /** Google alias that always points at the current Flash-Lite; used if the named model 404s. */
     private const val GEMINI_FALLBACK = "gemini-flash-lite-latest"
     fun modelName(provider: String, gemini: String = GEMINI_MODEL) = if (provider == "gemini") gemini else CLAUDE_MODEL
@@ -83,25 +91,67 @@ LEDGER RULES:
 - "ignore": OTP/codes, ads, balance-only notices, declined/failed/pending, and reminders that something WILL be charged later (Tabby/Tamara installment notices).
 The amount is only the transaction amount, never the balance, available limit or credit limit. If a purchase is in a foreign currency, use the currency stated for that amount. EGP = Egyptian pounds, SAR = riyals. Merchant: short clean name (empty if none). Return one item per message, using its number as i."""
 
-    fun parse(provider: String, apiKey: String, batch: List<Sms>, geminiModel: String = GEMINI_MODEL, full: Boolean = false): Map<Int, Parsed> {
-        val text = buildString {
-            batch.forEachIndexed { i, s -> append(i).append(". [").append(s.sender).append("] ").append(s.body.take(400).replace('\n', ' ')).append('\n') }
+    private fun batchText(batch: List<Sms>) = buildString {
+        batch.forEachIndexed { i, s -> append(i).append(". [").append(s.sender).append("] ").append(s.body.take(400).replace('\n', ' ')).append('\n') }
+    }
+
+    /** The user's own fixes, shown to the model as examples to follow. */
+    private fun withExamples(system: String, examples: String) =
+        if (examples.isBlank()) system else "$system\nTHE USER CORRECTED THESE BEFORE. Treat similar messages the same way:\n$examples"
+
+    fun parse(provider: String, apiKey: String, batch: List<Sms>, geminiModel: String = GEMINI_MODEL, full: Boolean = false, examples: String = ""): Map<Int, Parsed> {
+        val text = batchText(batch)
+        return if (provider == "gemini") parseGemini(apiKey, text, batch.size, geminiModel, withExamples(if (full) FULL else SYSTEM, examples)) else parseClaude(apiKey, text, batch.size)
+    }
+
+    /** Second opinion from Groq with the same ledger rules. Paced and retried for the free tier. */
+    fun parseGroq(apiKey: String, batch: List<Sms>, model: String = GROQ_MODEL, examples: String = ""): Map<Int, Parsed> {
+        val today = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_YEAR)
+        if (groqPausedDay == today) throw AiError("Groq خلّص حد اليوم المجاني", 429)
+        val system = withExamples(FULL, examples) + "\nReply with JSON only, exactly: {\"items\":[{\"i\":0,\"type\":\"expense\",\"amount\":0,\"currency\":\"SAR\",\"merchant\":\"\",\"category\":\"\",\"conf\":90}]}. type is one of expense, income, refund, transfer, ignore. category is one of: " +
+            (CATEGORIES + INCOME_CATEGORIES).joinToString(", ")
+        fun req(m: String) = JSONObject().put("model", m).put("temperature", 0).put("max_tokens", 300 + batch.size * 70)
+            .put("response_format", JSONObject().put("type", "json_object"))
+            .put("messages", JSONArray()
+                .put(JSONObject().put("role", "system").put("content", system))
+                .put(JSONObject().put("role", "user").put("content", batchText(batch))))
+        var last: AiError? = null
+        loop@ for (m in listOf(model, GROQ_MODEL, GROQ_FALLBACK).distinct()) {
+            for (wait in longArrayOf(0, 15_000, 40_000)) {
+                synchronized(this) {
+                    val gap = GROQ_GAP_MS - (System.currentTimeMillis() - lastGroq)
+                    if (gap > 0) Thread.sleep(gap)
+                    if (wait > 0) Thread.sleep(wait)
+                    lastGroq = System.currentTimeMillis()
+                }
+                try {
+                    val r = post("https://api.groq.com/openai/v1/chat/completions", mapOf("authorization" to "Bearer $apiKey"), req(m), "Groq")
+                    val out = r.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
+                        ?: throw AiError("رد فاضي من Groq")
+                    return toParsed(JSONObject(out.substring(out.indexOf('{'), out.lastIndexOf('}') + 1)).getJSONArray("items"), batch.size)
+                } catch (e: AiError) {
+                    last = e
+                    if (e.code == 429 && Regex("per day|TPD|RPD", RegexOption.IGNORE_CASE).containsMatchIn(e.message ?: "")) { groqPausedDay = today; throw e }
+                    if (e.code == 404 || (e.code == 400 && "model" in (e.message ?: ""))) continue@loop
+                    if (e.code != 429 && e.code != 503 && e.code != 500 && e.code != 498) throw e
+                } catch (e: org.json.JSONException) { last = AiError("رد Groq مش JSON سليم") }
+            }
         }
-        return if (provider == "gemini") parseGemini(apiKey, text, batch.size, geminiModel, if (full) FULL else SYSTEM) else parseClaude(apiKey, text, batch.size)
+        throw last ?: AiError("Groq مش متاح دلوقتي")
     }
 
     private fun toParsed(items: JSONArray, n: Int): Map<Int, Parsed> {
         val out = HashMap<Int, Parsed>()
         for (k in 0 until items.length()) {
             val o = items.getJSONObject(k)
-            val i = o.getInt("i")
+            val i = o.optInt("i", -1)
             if (i !in 0 until n) continue
             out[i] = Parsed(
-                type = o.getString("type"),
+                type = o.optString("type").lowercase().takeIf { it in setOf("expense", "income", "refund", "transfer", "ignore") } ?: continue,
                 amount = o.optDouble("amount", 0.0),
                 currency = o.optString("currency").uppercase(),
                 merchant = o.optString("merchant").trim(),
-                category = o.optString("category").ifBlank { "أخرى" },
+                category = o.optString("category").takeIf { it in CATEGORIES || it in INCOME_CATEGORIES } ?: "أخرى",
                 conf = o.optInt("conf", 85).coerceIn(0, 100),
             )
         }

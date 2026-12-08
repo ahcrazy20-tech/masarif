@@ -35,6 +35,15 @@ object Rules {
         RegexOption.IGNORE_CASE
     )
     fun clean(body: String) = balanceMask.replace(body, " ")
+    private val balanceRx = Regex(
+        "(?:available|avail\\.?|new|current|remaining)?\\s*(?:credit\\s+)?\\b(?:limit|balance|bal)\\b\\.?\\s*(?:is|:|=|of)?\\s*(?:(?:$CUR)\\s*)?($NUM)" +
+            "|(?:الرصيد|رصيدك|الحد)[^\\d]{0,25}($NUM)",
+        RegexOption.IGNORE_CASE
+    )
+    /** Balance (or available limit) stated after the transaction, used to reconcile consecutive messages. */
+    fun balance(body: String): Double? = balanceRx.findAll(body).lastOrNull()?.let { m ->
+        (m.groupValues[1].ifBlank { m.groupValues[2] }).replace(",", "").toDoubleOrNull()
+    }
     private val failedWords = Regex("(رفض|مرفوض|فشل|declined|failed|insufficient|غير كاف|pending|معلق)", RegexOption.IGNORE_CASE)
     // Latin merchant names inside Arabic text: "من Temu وإعادته ..." -> Temu
     private val latinMerchantRx = Regex("(?:من|from|at|لدى|عند)\\s+([A-Za-z][A-Za-z0-9&'._ -]{1,30}?)(?=\\s+[\\u0600-\\u06FF]|\\s+(?:on|using|via|card)\\b|[.,،:\\n]|$)", RegexOption.IGNORE_CASE)

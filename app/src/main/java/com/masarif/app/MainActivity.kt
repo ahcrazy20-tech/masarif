@@ -130,6 +130,13 @@ fun App() {
     val work by WorkManager.getInstance(ctx).getWorkInfosForUniqueWorkFlow("sync").collectAsState(initial = emptyList())
     val syncing = work.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
     LaunchedEffect(syncing) { if (!syncing) { status = prefs.lastStatus; refreshKey++ } }
+    // Every financial message (old and new) goes through the AI: turn it on once for existing users,
+    // then quietly finish whatever old messages are left (cached per message, so nothing is sent twice).
+    LaunchedEffect(hasPerm) {
+        ctx.getSharedPreferences("masarif_mig", 0).let { m -> if (!m.getBoolean("fullai_all", false)) { prefs.fullAi = true; m.edit().putBoolean("fullai_all", true).apply() } }
+        if (hasPerm && prefs.fullAi && prefs.useAi && prefs.activeKey.isNotBlank() && !FullAi.running)
+            activity.lifecycleScope.launch { FullAi.run(ctx); refreshKey++ }
+    }
 
     LaunchedEffect(PeriodState.kind, PeriodState.offset, PeriodState.from, PeriodState.to, refreshKey) {
         val (f, t) = PeriodState.range()
@@ -168,7 +175,8 @@ fun App() {
                     0 -> HomeScreen(txs, syncing, status, onSync = { Sync.enqueue(ctx) }) { tx, action ->
                         activity.lifecycleScope.launch(Dispatchers.IO) {
                             when (action) {
-                                is TxAction.Category -> db.setCategory(tx!!, action.cat)
+                                is TxAction.Category -> { db.setCategory(tx!!, action.cat); db.remember(tx.id) }
+                                is TxAction.Correct -> db.correct(tx!!, action.type, action.amount, action.merchant)
                                 TxAction.Delete -> db.delete(tx!!)
                                 TxAction.Confirm -> db.confirm(tx!!)
                                 TxAction.Block -> db.block(tx!!)
@@ -179,14 +187,18 @@ fun App() {
                                     val t = tx!!
                                     db.setType(t, action.type, when (action.type) { "income" -> Rules.incomeCategory(t.body); "expense" -> Rules.guessCategory(t.merchant, t.body); else -> null })
                                     if (action.type == "transfer" && t.merchant.isNotBlank()) db.addAlias(t.merchant)   // learn: this counterparty is one of my accounts
+                                    db.remember(t.id)
                                 }
                                 TxAction.Verify -> {
                                     val t = tx!!
                                     val msg = try {
                                         if (prefs.activeKey.isBlank()) "حط مفتاح الـ AI في الإعدادات" else {
                                             val sms = Sms(t.smsId, t.bank, t.body, t.date)
-                                            val r = Ai.parse(prefs.provider, prefs.activeKey, listOf(sms), prefs.geminiModel)[0]
-                                            if (r == null || r.type == "ignore") "الـ AI شايف إنها مش عملية مالية" else { db.applyParsed(t, Sync.scored(r, sms)); "اتحققت بالـ AI ✓" }
+                                            val r = Sync.crossParse(prefs, db, listOf(sms), full = true)[0]
+                                            if (r == null || r.type == "ignore") "الـ AI شايف إنها مش عملية مالية" else {
+                                                db.applyParsed(t, r)
+                                                when (r.verdict) { "agree" -> "Gemini و Groq متفقين ✓"; "disagree" -> "الموديلين مختلفين: راجعها (${r.alt})"; else -> "اتحققت بالـ AI ✓" }
+                                            }
                                         }
                                     } catch (e: Exception) { "فشل التحقق: ${e.message}" }
                                     withContext(Dispatchers.Main) { android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show() }
@@ -216,6 +228,7 @@ sealed class TxAction {
     data class Split(val amount: Double, val cat: String) : TxAction()
     data class Add(val merchant: String, val amount: Double, val cat: String, val egypt: Boolean, val income: Boolean = false) : TxAction()
     data class SetType(val type: String) : TxAction()
+    data class Correct(val type: String, val amount: Double, val merchant: String) : TxAction()
     data object Verify : TxAction()
 }
 
@@ -224,6 +237,8 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
     var provider by remember { mutableStateOf(prefs.provider) }
     var geminiKey by remember { mutableStateOf(prefs.geminiKey) }
     var geminiModel by remember { mutableStateOf(prefs.geminiModel) }
+    var groqKey by remember { mutableStateOf(prefs.groqKey) }
+    var groqModel by remember { mutableStateOf(prefs.groqModel) }
     val ctx = LocalContext.current
     var key by remember { mutableStateOf(prefs.apiKey) }
     var useAi by remember { mutableStateOf(prefs.useAi) }
@@ -254,6 +269,16 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             )
             Text("من console.anthropic.com", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         }
+        Text("🤝 موديل تاني يراجع (مجاني)", style = MaterialTheme.typography.labelLarge)
+        OutlinedTextField(
+            value = groqKey, onValueChange = { groqKey = it; saved = false }, label = { Text("Groq API key") },
+            singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = groqModel, onValueChange = { groqModel = it; saved = false }, label = { Text("موديل Groq") },
+            singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        Text("من console.groq.com/keys (مجاني). بيحلل نفس الرسايل ويقارن مع Gemini والقواعد.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         Text("المفاتيح متخزنة على موبايلك بس.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -269,8 +294,12 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth()
         )
         Button(onClick = {
+            // New Groq key: re-read everything once so every old message gets the second opinion too.
+            if (prefs.groqKey.isBlank() && groqKey.isNotBlank()) Db.get(ctx).resetFull()
+            prefs.groqKey = groqKey; prefs.groqModel = groqModel
             prefs.provider = provider; prefs.geminiKey = geminiKey; prefs.geminiModel = geminiModel; prefs.apiKey = key; prefs.useAi = useAi; prefs.daysBack = days.toIntOrNull()?.coerceIn(1, 365) ?: 60
             saved = true; onSync()
+            if (prefs.fullAi && prefs.activeKey.isNotBlank() && !FullAi.running) (ctx as MainActivity).lifecycleScope.launch { FullAi.run(ctx) }
         }, enabled = !syncing) { Text(if (saved) "اتحفظ ✓" else "احفظ واقرا الرسايل") }
         var upd by remember { mutableStateOf("النسخة الحالية: ${Updater.currentBuild(ctx)}") }
         var busy by remember { mutableStateOf(false) }

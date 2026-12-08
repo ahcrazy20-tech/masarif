@@ -14,6 +14,10 @@ data class Parsed(
     val card: String = "",
     val method: String = "",
     val conf: Int = 90,
+    /** Cross-check result: agree | tiebreak | disagree | single | "" (rules only). */
+    val verdict: String = "",
+    /** What the other model said, when they disagreed. */
+    val alt: String = "",
 )
 
 data class Tx(
@@ -32,6 +36,10 @@ data class Tx(
     val card: String = "",
     val method: String = "",
     val conf: Int = 100,
+    val verdict: String = "",
+    val alt: String = "",
+    /** Account balance stated in the SMS after this transaction, if any. */
+    val balance: Double? = null,
 )
 
 val CATEGORIES = listOf(

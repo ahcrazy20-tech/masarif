@@ -40,21 +40,23 @@ object FullAi {
             for (chunk in list.chunked(CHUNK)) {
                 if (cancel) { msg = "اتوقف. هتكمل من مكانك"; break }
                 try {
-                    val res = Ai.parse(prefs.provider, prefs.activeKey, chunk, prefs.geminiModel, full = true)
+                    val res = Sync.crossParse(prefs, db, chunk, full = true)
                     chunk.forEachIndexed { i, sms ->
                         val p = res[i] ?: return@forEachIndexed
+                        if (db.isUserFixed(sms.id)) { db.markSeen(sms.id, "full"); return@forEachIndexed }
                         db.deleteBySms(sms.id)
                         if (p.type == "ignore" || p.amount <= 0.0) db.markSeen(sms.id, "ignored")
-                        else db.save(sms, Sync.withMeta(Sync.scored(p, sms).let { s -> s.copy(conf = minOf(s.conf, p.conf).coerceAtLeast(s.conf - 20)) }, sms), "ai")
+                        else db.save(sms, p, "ai")
                         db.markSeen(sms.id, "full")
                     }
+                    Sync.secondWarn?.let { msg = "⚠️ $it (كمّلت بـ Gemini بس)" }
                     done += chunk.size; fail = 0
                 } catch (e: Exception) {
                     fail++; msg = "⚠️ ${e.message ?: e}"
                     if (fail >= 3) { msg += "\nاتوقف. اضغط تاني تكمل من مكانك"; break }
                     delay(10_000); continue
                 }
-                delay(2_000)
+                delay(if (prefs.groqKey.isBlank()) 2_000 else 500)   // Groq calls pace themselves
             }
             if (done >= total && !cancel && fail == 0) msg = "✅ خلص: $done رسالة اتحللت"
         } finally { running = false }
@@ -70,7 +72,8 @@ fun FullAiCard(prefs: Prefs) {
     Card(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("🧠 تحليل كامل بالـ AI", style = MaterialTheme.typography.titleMedium)
-            Text("كل رسايلك المالية بتتبعت للـ AI مرة واحدة بقواعد الحسابات (تحويلات بين حساباتك، سداد بطاقات، شحن محافظ...). نتيجته بتغلب القواعد، وبيتحفظ لكل رسالة فمفيش حاجة بتتبعت تاني.", style = MaterialTheme.typography.bodySmall)
+            Text("كل رسايلك المالية بتتبعت للـ AI مرة واحدة بقواعد الحسابات (تحويلات بين حساباتك، سداد بطاقات، شحن محافظ...). نتيجته بتغلب القواعد، وبيتحفظ لكل رسالة فمفيش حاجة بتتبعت تاني." +
+                if (prefs.groqKey.isNotBlank()) " ومعاه Groq بيراجع كل رسالة: لو اتفقوا تتقبل بثقة عالية، ولو اختلفوا تتعلّم ⚠️ للمراجعة." else " ضيف مفتاح Groq المجاني في الإعدادات علشان موديل تاني يراجع وراه.", style = MaterialTheme.typography.bodySmall)
             if (FullAi.running) {
                 LinearProgressIndicator(progress = { if (FullAi.total == 0) 0f else FullAi.done / FullAi.total.toFloat() }, Modifier.fillMaxWidth())
                 Text("${FullAi.done} / ${FullAi.total}")

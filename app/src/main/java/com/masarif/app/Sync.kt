@@ -33,6 +33,34 @@ object Sync {
         return p.copy(conf = c, review = c < 70)
     }
 
+    /** Full-mode score: the text check, softened by the model's own confidence. */
+    fun scoredFull(p: Parsed, sms: Sms): Parsed = scored(p, sms).let { s -> if (p.type == "ignore") s else s.copy(conf = minOf(s.conf, p.conf).coerceAtLeast(s.conf - 20)).let { it.copy(review = it.conf < 70) } }
+
+    @Volatile var secondWarn: String? = null
+
+    /**
+     * Gemini reads the batch; if a Groq key is set, Groq reads the same batch and every message is
+     * compared (Gemini vs Groq vs rules). Results are keyed by index in [chunk].
+     */
+    fun crossParse(prefs: Prefs, db: Db, chunk: List<Sms>, full: Boolean): Map<Int, Parsed> {
+        val ex = db.correctionExamples()
+        val gem = Ai.parse(prefs.provider, prefs.activeKey, chunk, prefs.geminiModel, full, ex)
+        val sec = if (prefs.groqKey.isBlank()) null else try {
+            Ai.parseGroq(prefs.groqKey, chunk, prefs.groqModel, ex).also { secondWarn = null }
+        } catch (e: Exception) { secondWarn = "Groq: ${e.message ?: e}"; null }
+        val out = HashMap<Int, Parsed>()
+        chunk.forEachIndexed { i, sms ->
+            fun sc(p: Parsed?) = p?.let { if (full) scoredFull(it, sms) else scored(it, sms) }
+            val rule = Rules.parse(sms.body, sms.sender)?.let { withMeta(it, sms) }
+            val g = sc(gem[i])?.let { withMeta(it, sms) }
+            val s2 = if (sec == null) null else sc(sec[i])?.let { withMeta(it, sms) }
+            // Groq not set up: behave as before (Gemini alone, no verdict).
+            val r = if (sec == null) g else CrossCheck.decide(rule, g, s2)
+            r?.let { out[i] = it }
+        }
+        return out
+    }
+
     internal fun withMeta(p: Parsed, sms: Sms): Parsed =
         Rules.meta(sms.sender, sms.body).let {
             // AI sometimes leaves the currency empty: Egyptian banks mean EGP, everything else SAR.
@@ -89,9 +117,10 @@ object Sync {
             } else {
                 for (chunk in forAi.chunked(BATCH)) {
                     try {
-                        val res = Ai.parse(prefs.provider, prefs.activeKey, chunk, prefs.geminiModel, prefs.fullAi)
+                        val res = crossParse(prefs, db, chunk, prefs.fullAi)
                         chunk.forEachIndexed { i, sms ->
-                            res[i]?.let { db.save(sms, withMeta(scored(it, sms), sms), "ai"); byAi++ }
+                            res[i]?.let { db.save(sms, it, "ai"); byAi++ }
+                            if (prefs.fullAi && res[i] != null) db.markSeen(sms.id, "full")
                         }
                     } catch (e: Exception) {
                         err = e.message ?: e.toString(); break
@@ -99,7 +128,7 @@ object Sync {
                 }
             }
         }
-        val status = "جديد: ${fresh.size} • بالقواعد: $byRules • بالـ AI: $byAi • متجاهَل: $skipped" + (err?.let { "\n⚠️ $it" } ?: "")
+        val status = "جديد: ${fresh.size} • بالقواعد: $byRules • بالـ AI: $byAi • متجاهَل: $skipped" + (err?.let { "\n⚠️ $it" } ?: "") + (secondWarn?.takeIf { prefs.groqKey.isNotBlank() && forAi.isNotEmpty() }?.let { "\n⚠️ $it" } ?: "")
         prefs.lastStatus = status
         try { Budgets.checkAndNotify(ctx); Widget.refresh(ctx) } catch (_: Exception) {}
         return status

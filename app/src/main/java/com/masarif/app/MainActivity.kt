@@ -135,7 +135,7 @@ fun App() {
     LaunchedEffect(hasPerm) {
         ctx.getSharedPreferences("masarif_mig", 0).let { m -> if (!m.getBoolean("fullai_all", false)) { prefs.fullAi = true; m.edit().putBoolean("fullai_all", true).apply() } }
         if (hasPerm && prefs.fullAi && prefs.useAi && prefs.activeKey.isNotBlank() && !FullAi.running)
-            activity.lifecycleScope.launch { FullAi.run(ctx); refreshKey++ }
+            FullAi.start(ctx)
     }
 
     LaunchedEffect(PeriodState.kind, PeriodState.offset, PeriodState.from, PeriodState.to, refreshKey) {
@@ -299,7 +299,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             prefs.groqKey = groqKey; prefs.groqModel = groqModel
             prefs.provider = provider; prefs.geminiKey = geminiKey; prefs.geminiModel = geminiModel; prefs.apiKey = key; prefs.useAi = useAi; prefs.daysBack = days.toIntOrNull()?.coerceIn(1, 365) ?: 60
             saved = true; onSync()
-            if (prefs.fullAi && prefs.activeKey.isNotBlank() && !FullAi.running) (ctx as MainActivity).lifecycleScope.launch { FullAi.run(ctx) }
+            if (prefs.fullAi && prefs.activeKey.isNotBlank() && !FullAi.running) FullAi.start(ctx)
         }, enabled = !syncing) { Text(if (saved) "اتحفظ ✓" else "احفظ واقرا الرسايل") }
         var upd by remember { mutableStateOf("النسخة الحالية: ${Updater.currentBuild(ctx)}") }
         var busy by remember { mutableStateOf(false) }

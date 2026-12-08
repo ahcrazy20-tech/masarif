@@ -13,10 +13,15 @@ object Ai {
     const val CLAUDE_MODEL = "claude-haiku-5-5"
     const val GEMINI_MODEL = "gemini-3.5-flash-lite"
     /** Free second opinion on Groq (OpenAI-compatible). Fallback if it is retired. */
-    const val GROQ_MODEL = "llama-3.3-70b-versatile"
-    private const val GROQ_FALLBACK = "openai/gpt-oss-120b"
-    /** Free tier allows ~12K tokens/min: one ~4K-token batch every 20s stays under it. */
-    private const val GROQ_GAP_MS = 20_000L
+    /** gpt-oss-120b supports strict JSON-schema output on Groq, so its answers always parse. */
+    const val GROQ_MODEL = "openai/gpt-oss-120b"
+    private const val GROQ_FALLBACK = "openai/gpt-oss-20b"
+    /** Messages per Groq request: small answers stay well under the free 8K tokens/min. */
+    private const val GROQ_BATCH = 10
+    /** Free tier ~8K tokens/min: one ~3K-token request every 25s stays under it. */
+    private const val GROQ_GAP_MS = 25_000L
+    /** Start of the last Groq reply/error, shown in the app when something goes wrong. */
+    @Volatile var lastGroqRaw = ""
     @Volatile private var lastGroq = 0L
     /** Set when Groq hit its daily quota; cross-checking pauses until the next day. */
     @Volatile var groqPausedDay = -1
@@ -104,6 +109,11 @@ The amount is only the transaction amount, never the balance, available limit or
         return if (provider == "gemini") parseGemini(apiKey, text, batch.size, geminiModel, withExamples(if (full) FULL else SYSTEM, examples)) else parseClaude(apiKey, text, batch.size)
     }
 
+    /** Groq's 429 says "Please try again in 7.5s": wait that long (plus a little). */
+    private fun retryAfterMs(e: AiError?): Long = e?.takeIf { it.code == 429 }?.message?.let {
+        Regex("try again in ([0-9.]+)(ms|s)").find(it)?.let { m -> val v = m.groupValues[1].toDouble(); ((if (m.groupValues[2] == "ms") v else v * 1000) + 1500).toLong() }
+    } ?: 0L
+
     private class BadJson : Exception()
 
     /** Pulls the items array out of a reply that may have code fences, prose around it, or be a bare array. */
@@ -118,13 +128,20 @@ The amount is only the transaction amount, never the balance, available limit or
     }
 
     /** If Groq's JSON is broken, retry the batch in halves (smaller answers come back clean far more often). */
-    fun parseGroq(apiKey: String, batch: List<Sms>, model: String = GROQ_MODEL, examples: String = ""): Map<Int, Parsed> = try {
+    fun parseGroq(apiKey: String, batch: List<Sms>, model: String = GROQ_MODEL, examples: String = ""): Map<Int, Parsed> {
+        if (batch.size <= GROQ_BATCH) return groqSplit(apiKey, batch, model, examples)
+        val out = HashMap<Int, Parsed>()
+        batch.chunked(GROQ_BATCH).forEachIndexed { k, part -> groqSplit(apiKey, part, model, examples).forEach { (i, p) -> out[k * GROQ_BATCH + i] = p } }
+        return out
+    }
+
+    private fun groqSplit(apiKey: String, batch: List<Sms>, model: String, examples: String): Map<Int, Parsed> = try {
         groqOnce(apiKey, batch, model, examples)
     } catch (e: BadJson) {
-        if (batch.size <= 3) throw AiError("رد Groq مش JSON سليم")
+        if (batch.size <= 2) throw AiError("رد Groq مش JSON سليم")
         val half = batch.size / 2
-        val a = parseGroq(apiKey, batch.subList(0, half), model, examples)
-        val b = parseGroq(apiKey, batch.subList(half, batch.size), model, examples)
+        val a = groqSplit(apiKey, batch.subList(0, half), model, examples)
+        val b = groqSplit(apiKey, batch.subList(half, batch.size), model, examples)
         a + b.mapKeys { it.key + half }
     }
 
@@ -132,28 +149,52 @@ The amount is only the transaction amount, never the balance, available limit or
     private fun groqOnce(apiKey: String, batch: List<Sms>, model: String, examples: String): Map<Int, Parsed> {
         val today = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_YEAR)
         if (groqPausedDay == today) throw AiError("Groq خلّص حد اليوم المجاني", 429)
-        val system = withExamples(FULL, examples) + "\nReply with JSON only, exactly: {\"items\":[{\"i\":0,\"type\":\"expense\",\"amount\":0,\"currency\":\"SAR\",\"merchant\":\"\",\"category\":\"\",\"conf\":90}]}. type is one of expense, income, refund, transfer, ignore. category is one of: " +
-            (CATEGORIES + INCOME_CATEGORIES).joinToString(", ")
-        fun req(m: String) = JSONObject().put("model", m).put("temperature", 0).put("max_tokens", 400 + batch.size * 100)
-            .put("messages", JSONArray()
-                .put(JSONObject().put("role", "system").put("content", system))
-                .put(JSONObject().put("role", "user").put("content", batchText(batch))))
+        val cats = CATEGORIES + INCOME_CATEGORIES
+        val system = withExamples(FULL, examples) + "\nReply in JSON: {\"items\":[{\"i\":0,\"type\":\"expense\",\"amount\":0,\"currency\":\"SAR\",\"merchant\":\"\",\"category\":\"\",\"conf\":90}]}. type is one of expense, income, refund, transfer, ignore. category is one of: " + cats.joinToString(", ")
+        fun req(m: String): JSONObject {
+            val strict = m.startsWith("openai/gpt-oss") || m.startsWith("qwen/")
+            val r = JSONObject().put("model", m).put("temperature", 0)
+                .put("max_tokens", (if (strict) 2500 else 400) + batch.size * 120)
+                .put("messages", JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", system))
+                    .put(JSONObject().put("role", "user").put("content", batchText(batch))))
+            if (strict) {
+                fun t(x: String) = JSONObject().put("type", x)
+                val item = JSONObject().put("type", "object").put("additionalProperties", false)
+                    .put("properties", JSONObject()
+                        .put("i", t("integer"))
+                        .put("type", t("string").put("enum", JSONArray(listOf("expense", "income", "refund", "transfer", "ignore"))))
+                        .put("amount", t("number")).put("currency", t("string")).put("merchant", t("string"))
+                        .put("category", t("string").put("enum", JSONArray(cats))).put("conf", t("integer")))
+                    .put("required", JSONArray(listOf("i", "type", "amount", "currency", "merchant", "category", "conf")))
+                val schema = JSONObject().put("type", "object").put("additionalProperties", false)
+                    .put("properties", JSONObject().put("items", JSONObject().put("type", "array").put("items", item)))
+                    .put("required", JSONArray(listOf("items")))
+                r.put("response_format", JSONObject().put("type", "json_schema").put("json_schema",
+                    JSONObject().put("name", "sms_items").put("strict", true).put("schema", schema)))
+                if (m.startsWith("openai/gpt-oss")) r.put("reasoning_effort", "low")
+            } else r.put("response_format", JSONObject().put("type", "json_object"))
+            return r
+        }
         var last: AiError? = null
         loop@ for (m in listOf(model, GROQ_MODEL, GROQ_FALLBACK).distinct()) {
             for (wait in longArrayOf(0, 15_000, 40_000)) {
                 synchronized(this) {
                     val gap = GROQ_GAP_MS - (System.currentTimeMillis() - lastGroq)
                     if (gap > 0) Thread.sleep(gap)
-                    if (wait > 0) Thread.sleep(wait)
+                    if (wait > 0) Thread.sleep(maxOf(wait, retryAfterMs(last)))
                     lastGroq = System.currentTimeMillis()
                 }
                 try {
                     val r = post("https://api.groq.com/openai/v1/chat/completions", mapOf("authorization" to "Bearer $apiKey"), req(m), "Groq")
                     val out = r.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
                         ?: throw AiError("رد فاضي من Groq")
-                    return try { toParsed(lenientItems(out), batch.size) } catch (_: Exception) { throw BadJson() }
+                    return try { toParsed(lenientItems(out), batch.size).also { lastGroqRaw = "" } } catch (_: Exception) {
+                        lastGroqRaw = "$m: " + out.take(200).ifBlank { "(فاضي، finish=${r.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason")})" }
+                        throw BadJson()
+                    }
                 } catch (e: AiError) {
-                    last = e
+                    last = e; lastGroqRaw = "$m: ${e.message?.take(200)}"
                     if (e.code == 400 && "json" in (e.message ?: "").lowercase()) throw BadJson()
                     if (e.code == 429 && Regex("per day|TPD|RPD", RegexOption.IGNORE_CASE).containsMatchIn(e.message ?: "")) { groqPausedDay = today; throw e }
                     if (e.code == 404 || (e.code == 400 && "model" in (e.message ?: ""))) continue@loop

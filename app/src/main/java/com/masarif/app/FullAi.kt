@@ -29,13 +29,30 @@ object FullAi {
 
     fun estimate(ctx: Context): Pair<Int, Int> = candidates(ctx).size.let { it to (it + CHUNK - 1) / CHUNK }
 
+    /** App-wide scope, so leaving the Settings tab doesn't silently kill a run. */
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Starts (or resumes) a run; [fromScratch] re-reads every message. Always leaves a visible message. */
+    fun start(ctx: Context, fromScratch: Boolean = false) {
+        if (running) { msg = "التحليل شغال بالفعل"; return }
+        msg = if (fromScratch) "بجهّز إعادة تحليل كل الرسايل..." else "بحسب الرسايل..."
+        appScope.launch {
+            try {
+                if (fromScratch) Db.get(ctx).resetFull()
+                run(ctx)
+            } catch (e: Exception) { msg = "⚠️ ${e.message ?: e}"; running = false }
+        }
+    }
+
     suspend fun run(ctx: Context) = withContext(Dispatchers.IO) {
         val db = Db.get(ctx); val prefs = Prefs(ctx)
-        if (prefs.activeKey.isBlank()) { msg = "حط مفتاح الـ AI الأول"; return@withContext }
-        synchronized(this@FullAi) { if (running) return@withContext; running = true }; cancel = false; msg = ""
+        if (prefs.activeKey.isBlank()) { msg = "حط مفتاح Gemini في الإعدادات الأول"; return@withContext }
+        synchronized(this@FullAi) { if (running) return@withContext; running = true }; cancel = false
         try {
             val list = candidates(ctx)
             total = list.size; done = 0
+            if (list.isEmpty()) { msg = "✅ كل الرسايل اتحللت قبل كده. لو عايز تعيدها دوس \"حلّل الكل من الأول\""; return@withContext }
+            msg = "هيتحلل ${list.size} رسالة" + if (prefs.groqKey.isNotBlank()) " (Gemini + Groq، بياخد وقت علشان الحد المجاني)" else ""
             var fail = 0
             for (chunk in list.chunked(CHUNK)) {
                 if (cancel) { msg = "اتوقف. هتكمل من مكانك"; break }
@@ -49,7 +66,7 @@ object FullAi {
                         else db.save(sms, p, "ai")
                         db.markSeen(sms.id, "full")
                     }
-                    Sync.secondWarn?.let { msg = "⚠️ $it (كمّلت بـ Gemini بس)" }
+                    msg = Sync.secondWarn?.let { "⚠️ $it (الدفعة دي اتحللت بـ Gemini بس)" + (Ai.lastGroqRaw.takeIf { r -> r.isNotBlank() }?.let { r -> "\nآخر رد: $r" } ?: "") } ?: ""
                     done += chunk.size; fail = 0
                 } catch (e: Exception) {
                     fail++; msg = "⚠️ ${e.message ?: e}"
@@ -58,7 +75,7 @@ object FullAi {
                 }
                 delay(if (prefs.groqKey.isBlank()) 2_000 else 500)   // Groq calls pace themselves
             }
-            if (done >= total && !cancel && fail == 0) msg = "✅ خلص: $done رسالة اتحللت"
+            if (done >= total && !cancel && fail == 0) msg = "✅ خلص: $done رسالة اتحللت" + (Sync.secondWarn?.let { "\n⚠️ $it" } ?: "")
         } finally { running = false }
     }
 }
@@ -66,8 +83,6 @@ object FullAi {
 @Composable
 fun FullAiCard(prefs: Prefs) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var est by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var always by remember { mutableStateOf(prefs.fullAi) }
     Card(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -79,11 +94,8 @@ fun FullAiCard(prefs: Prefs) {
                 Text("اتحلل ${FullAi.done} من ${FullAi.total} رسالة")
                 OutlinedButton(onClick = { FullAi.cancel = true }) { Text("إيقاف") }
             } else {
-                est?.let { (n, r) ->
-                    Text("هيتحلل $n رسالة في حوالي $r طلب (مع انتظار بين كل طلب).")
-                    Button(onClick = { est = null; scope.launch { FullAi.run(ctx) } }, enabled = n > 0) { Text(if (n > 0) "ابدأ" else "كله اتحلل") }
-                } ?: Button(onClick = { scope.launch(Dispatchers.IO) { est = FullAi.estimate(ctx) } }) { Text("احسب وابدأ التحليل الكامل") }
-                OutlinedButton(onClick = { scope.launch(Dispatchers.IO) { Db.get(ctx).resetFull() } }) { Text("حلّل الكل من الأول") }
+                Button(onClick = { FullAi.start(ctx) }) { Text("ابدأ / كمّل التحليل الكامل") }
+                OutlinedButton(onClick = { FullAi.start(ctx, fromScratch = true) }) { Text("حلّل الكل من الأول") }
             }
             if (FullAi.msg.isNotBlank()) Text(FullAi.msg, style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

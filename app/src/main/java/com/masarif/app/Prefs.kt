@@ -21,7 +21,8 @@ class Prefs(ctx: Context) {
         get() = p.getString("groq_key", "") ?: ""
         set(v) = p.edit().putString("groq_key", v.trim()).apply()
     var groqModel: String
-        get() = p.getString("groq_model", Ai.GROQ_MODEL) ?: Ai.GROQ_MODEL
+        // llama-3.3-70b has no strict JSON mode on Groq and kept breaking: move old saves to the new default.
+        get() = (p.getString("groq_model", Ai.GROQ_MODEL) ?: Ai.GROQ_MODEL).let { if (it == "llama-3.3-70b-versatile") Ai.GROQ_MODEL else it }
         set(v) = p.edit().putString("groq_model", v.trim().ifBlank { Ai.GROQ_MODEL }).apply()
     var geminiModel: String
         get() = p.getString("gemini_model", Ai.GEMINI_MODEL) ?: Ai.GEMINI_MODEL

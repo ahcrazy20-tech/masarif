@@ -249,8 +249,8 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
         Text("الإعدادات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("مزود الـ AI", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = provider == "gemini", onClick = { provider = "gemini", saved = false }, label = { Text("Gemini") })
-            FilterChip(selected = provider == "claude", onClick = { provider = "claude", saved = false }, label = { Text("Claude Haiku") })
+            FilterChip(selected = provider == "gemini", onClick = { provider = "gemini"; saved = false }, label = { Text("Gemini") })
+            FilterChip(selected = provider == "claude", onClick = { provider = "claude"; saved = false }, label = { Text("Claude Haiku") })
         }
         if (provider == "gemini") {
             OutlinedTextField(
@@ -340,7 +340,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             Switch(checked = weekly, onCheckedChange = { weekly = it; prefs.weekly = it })
         }
         var aliases by remember { mutableStateOf(emptyList<String>()) }
-        var newAlias by remember { mutableStateOf("") }
+        var newAlias by remember { mutableStateOf("" ) }
         LaunchedEffect(Unit) { aliases = withContext(Dispatchers.IO) { Db.get(ctx).aliases() } }
         Text("🔁 حساباتي", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text("التحويل بين حساباتك (بنك ← برق أو STC Pay) مش بيتحسب دخل ولا مصروف. برق وSTC Pay معروفين تلقائي، وأي اسم أو رقم تضيفه هنا بيتعامل نفس المعاملة.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)

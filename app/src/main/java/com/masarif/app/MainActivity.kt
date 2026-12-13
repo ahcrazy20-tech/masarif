@@ -197,7 +197,7 @@ fun App() {
                                             val r = Sync.crossParse(prefs, db, listOf(sms), full = true)[0]
                                             if (r == null || r.type == "ignore") "الـ AI شايف إنها مش عملية مالية" else {
                                                 db.applyParsed(t, r)
-                                                when (r.verdict) { "agree" -> "Gemini و Groq متفقين ✓"; "disagree" -> "الموديلين مختلفين: راجعها (${r.alt})"; else -> "اتحققت بالـ AI ✓" }
+                                                when (r.verdict) { "agree" -> "Gemini و Groq متفقين ✓"; "disagree" -> "الموديلين مختلفين: راجعها (${r.alt})" else -> "اتحققت بالـ AI ✓" }
                                             }
                                         }
                                     } catch (e: Exception) { "فشل التحقق: ${e.message}" }
@@ -249,8 +249,8 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
         Text("الإعدادات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("مزود الـ AI", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = provider == "gemini", onClick = { provider = "gemini"; saved = false }, label = { Text("Gemini") })
-            FilterChip(selected = provider == "claude", onClick = { provider = "claude"; saved = false }, label = { Text("Claude Haiku") })
+            FilterChip(selected = provider == "gemini", onClick = { provider = "gemini", saved = false }, label = { Text("Gemini") })
+            FilterChip(selected = provider == "claude", onClick = { provider = "claude", saved = false }, label = { Text("Claude Haiku") })
         }
         if (provider == "gemini") {
             OutlinedTextField(
@@ -331,7 +331,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
         }
         var quick by remember { mutableStateOf(prefs.quickAdd) }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text("⚡ إضافة سريعة من الإشعار"); Text("اكتب \"قهوة 15\" من شريط الإشعارات", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }
+            Column(Modifier.weight(1f)) { Text("⚡ إضافة سريعة من الإشعار") ; Text("اكتب \"قهوة 15\" من شريط الإشعارات", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }
             Switch(checked = quick, onCheckedChange = { quick = it; prefs.quickAdd = it; if (it) QuickAdd.post(ctx) else QuickAdd.cancel(ctx) })
         }
         var weekly by remember { mutableStateOf(prefs.weekly) }
@@ -361,6 +361,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
                 upd = try { "اترجّع ${Export.restore(ctx, uri)} عملية" } catch (e: Exception) { "فشل الاسترجاع: ${e.message}" }
             }
         }
+        NotificationListenerCard(prefs)
         FullAiCard(prefs)
         var showAudit by remember { mutableStateOf(false) }
         if (showAudit) AuditDialog { showAudit = false }
@@ -378,7 +379,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
 fun srcKey(t: Tx) = t.bank.ifBlank { "غير معروف" } + if (t.card.isNotBlank()) " ••${t.card}" else ""
 
 fun catIcon(c: String) = when (c) {
-    "أكل ومطاعم" -> "🍔"; "سوبرماركت" -> "🛒"; "مواصلات وبنزين" -> "🚗"; "فواتير واشتراكات" -> "🧾"
+    "أكل ومطاعم" -> "🍔"; "سوبرماركت" -> "🛒"; "مواصلات وبنزين" -> "🛒"; "فواتير واشتراكات" -> "🧾"
     "راتب" -> "💼"; "تحويل وارد" -> "📥"; "عمولة / مكافأة" -> "🎁"; "دخل آخر" -> "💵"; "رسوم بنكية" -> "🏷️"
     "تسوق" -> "🛍️"; "صحة" -> "💊"; "ترفيه" -> "🎬"; "تحويلات" -> "🔁"; "سحب نقدي" -> "🏧"; "تعليم" -> "🎓"; else -> "📦"
 }

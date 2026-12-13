@@ -80,6 +80,58 @@ object Sync {
         return out
     }
 
+    /**
+     * Process a single message that did not come from the SMS inbox (a bank app notification).
+     * Mirrors the per-message logic of [run]: BNPL notices are tracked only, OTPs/personal/no-money
+     * messages are ignored, rules parse locally, anything else goes to the AI cross-check.
+     * Returns a short tag: seen | bnpl | ignored | rule | ai | pending_ai | error
+     */
+    fun processOne(ctx: Context, raw: Sms): String {
+        val db = Db.get(ctx)
+        val prefs = Prefs(ctx)
+        if (raw.id in db.seenIds()) return "seen"
+        val sms = raw.copy(body = Rules.normalize(raw.body))
+        try {
+            when {
+                Rules.isBnplNotice(sms.sender, sms.body) && !Rules.isOtp(sms.body) -> {
+                    Rules.bnplInfo(sms.body)?.let { (store, amt) -> db.saveBnpl(sms.id, sms.date, store, amt, if (Regex("EGP|جنيه").containsMatchIn(sms.body)) "EGP" else "SAR", sms.body.take(120)) }
+                    db.markSeen(sms.id, "ignored")
+                    return "bnpl"
+                }
+                Rules.isPersonalSender(sms.sender) || Rules.isOtp(sms.body) || !Rules.mentionsMoney(sms.body) -> {
+                    db.markSeen(sms.id, "ignored")
+                    return "ignored"
+                }
+                else -> {
+                    val p = Rules.parse(sms.body, sms.sender)
+                    if (p != null && !(prefs.fullAi && prefs.useAi && prefs.activeKey.isNotBlank())) {
+                        db.save(sms, withMeta(p, sms), "notif")
+                        try { Budgets.checkAndNotify(ctx); Widget.refresh(ctx) } catch (_: Exception) {}
+                        return "rule"
+                    }
+                    if (!prefs.useAi || prefs.activeKey.isBlank()) {
+                        // No AI key yet: don't lose the message forever, but don't retry on every
+                        // notification update either. Mark it so a later manual re-read can revisit it.
+                        db.markSeen(sms.id, "ignored")
+                        return "pending_ai"
+                    }
+                    val res = crossParse(prefs, db, listOf(sms), prefs.fullAi)
+                    val parsed = res[0]
+                    if (parsed != null) {
+                        db.save(sms, parsed, "notif")
+                        if (prefs.fullAi) db.markSeen(sms.id, "full")
+                        try { Budgets.checkAndNotify(ctx); Widget.refresh(ctx) } catch (_: Exception) {}
+                        return "ai"
+                    }
+                    db.markSeen(sms.id, "ignored")
+                    return "ignored"
+                }
+            }
+        } catch (_: Exception) {
+            return "error"
+        }
+    }
+
     /** Runs the whole pipeline; returns a short Arabic status line. */
     fun run(ctx: Context): String {
         val db = Db.get(ctx)

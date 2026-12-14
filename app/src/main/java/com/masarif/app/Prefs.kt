@@ -57,4 +57,8 @@ class Prefs(ctx: Context) {
     var lastStatus: String
         get() = p.getString("last_status", "") ?: ""
         set(v) = p.edit().putString("last_status", v).apply()
+    /** Read bank/wallet app notifications through the notification listener (in addition to SMS). */
+    var notifEnabled: Boolean
+        get() = p.getBoolean("notif_enabled", true)
+        set(v) = p.edit().putBoolean("notif_enabled", v).apply()
 }

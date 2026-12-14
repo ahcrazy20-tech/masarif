@@ -197,7 +197,7 @@ fun App() {
                                             val r = Sync.crossParse(prefs, db, listOf(sms), full = true)[0]
                                             if (r == null || r.type == "ignore") "الـ AI شايف إنها مش عملية مالية" else {
                                                 db.applyParsed(t, r)
-                                                when (r.verdict) { "agree" -> "Gemini و Groq متفقين ✓"; "disagree" -> "الموديلين مختلفين: راجعها (${r.alt})"; else -> "اتحققت بالـ AI ✓" }
+                                                when (r.verdict) { "agree" -> "Gemini و Groq متفقين ✓"; "disagree" -> "الموديلين مختلفين: راجعها (${r.alt})" else -> "اتحققت بالـ AI ✓" }
                                             }
                                         }
                                     } catch (e: Exception) { "فشل التحقق: ${e.message}" }
@@ -331,7 +331,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
         }
         var quick by remember { mutableStateOf(prefs.quickAdd) }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text("⚡ إضافة سريعة من الإشعار"); Text("اكتب \"قهوة 15\" من شريط الإشعارات", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }
+            Column(Modifier.weight(1f)) { Text("⚡ إضافة سريعة من الإشعار") ; Text("اكتب \"قهوة 15\" من شريط الإشعارات", style = MaterialTheme.typography.bodySmall, color = Color.Gray) }
             Switch(checked = quick, onCheckedChange = { quick = it; prefs.quickAdd = it; if (it) QuickAdd.post(ctx) else QuickAdd.cancel(ctx) })
         }
         var weekly by remember { mutableStateOf(prefs.weekly) }
@@ -340,7 +340,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
             Switch(checked = weekly, onCheckedChange = { weekly = it; prefs.weekly = it })
         }
         var aliases by remember { mutableStateOf(emptyList<String>()) }
-        var newAlias by remember { mutableStateOf("") }
+        var newAlias by remember { mutableStateOf("" ) }
         LaunchedEffect(Unit) { aliases = withContext(Dispatchers.IO) { Db.get(ctx).aliases() } }
         Text("🔁 حساباتي", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text("التحويل بين حساباتك (بنك ← برق أو STC Pay) مش بيتحسب دخل ولا مصروف. برق وSTC Pay معروفين تلقائي، وأي اسم أو رقم تضيفه هنا بيتعامل نفس المعاملة.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
@@ -361,6 +361,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
                 upd = try { "اترجّع ${Export.restore(ctx, uri)} عملية" } catch (e: Exception) { "فشل الاسترجاع: ${e.message}" }
             }
         }
+        NotificationListenerCard(prefs)
         FullAiCard(prefs)
         var showAudit by remember { mutableStateOf(false) }
         if (showAudit) AuditDialog { showAudit = false }
@@ -378,7 +379,7 @@ fun SettingsScreen(prefs: Prefs, syncing: Boolean, onSync: () -> Unit) {
 fun srcKey(t: Tx) = t.bank.ifBlank { "غير معروف" } + if (t.card.isNotBlank()) " ••${t.card}" else ""
 
 fun catIcon(c: String) = when (c) {
-    "أكل ومطاعم" -> "🍔"; "سوبرماركت" -> "🛒"; "مواصلات وبنزين" -> "🚗"; "فواتير واشتراكات" -> "🧾"
+    "أكل ومطاعم" -> "🍔"; "سوبرماركت" -> "🛒"; "مواصلات وبنزين" -> "🛒"; "فواتير واشتراكات" -> "🧾"
     "راتب" -> "💼"; "تحويل وارد" -> "📥"; "عمولة / مكافأة" -> "🎁"; "دخل آخر" -> "💵"; "رسوم بنكية" -> "🏷️"
     "تسوق" -> "🛍️"; "صحة" -> "💊"; "ترفيه" -> "🎬"; "تحويلات" -> "🔁"; "سحب نقدي" -> "🏧"; "تعليم" -> "🎓"; else -> "📦"
 }
